@@ -9,6 +9,7 @@ local window = require("yt-player.ui.window")
 local visualizer = require("yt-player.ui.components.visualizer")
 local layout = require("yt-player.ui.layout")
 local deck = require("yt-player.ui.components.deck")
+local artwork = require("yt-player.ui.artwork")
 
 M.panel = { win_id = nil, buf_id = nil, update_timer = nil, last_hash = nil }
 M.float = { win_id = nil, buf_id = nil, update_timer = nil, last_hash = nil }
@@ -30,15 +31,24 @@ function M.setup(user_config)
 end
 
 --- Shared record deck keeps the main player, sidebar, and mini visually related.
-local function build_player_content(state, width, panel)
+local function build_player_content(state, width, panel, cover_id)
 	local lines, highlights = {}, {}
+	local art_slot
 	local available = math.max(1, width - 4)
 	local function add(text, group)
 		table.insert(lines, utils.safe_truncate("  " .. (text or ""), width))
 		if group then table.insert(highlights, { line = #lines - 1, hl = group, col_start = 0, col_end = -1 }) end
 	end
 	if width >= 28 then
-		local frame, marks = deck.render(state, available, { art = true, style = M.config.visualizer_style })
+		local opts = { art = true, style = M.config.visualizer_style }
+		if cover_id then
+			opts.cover_visible, opts.cover_frame = artwork.mini:display(cover_id)
+		end
+		local frame, marks, slot = deck.render(state, available, opts)
+		if slot then
+			slot.x = slot.x + 2 -- Account for the left padding added by add().
+			art_slot = slot
+		end
 		for _, line in ipairs(frame) do add(line) end
 		for _, mark in ipairs(marks) do
 			table.insert(highlights, { line = mark.line, hl = mark.hl, col_start = (mark.col_start or 0) + 2, col_end = mark.col_end == -1 and -1 or mark.col_end + 2 })
@@ -72,11 +82,16 @@ local function build_player_content(state, width, panel)
 		add("Space Pause  ·  b/n Skip  ·  +/- Volume", "YtPlayerKeyHint")
 		add("h/l Seek  ·  r Radio  ·  q Close", "YtPlayerMuted")
 	end
-	return lines, highlights
+	return lines, highlights, art_slot
 end
 
 local function build_mini_content(state, width)
-	return build_player_content(state, width, false)
+	local id
+	if require("yt-player").config.ui.cover_art and (not M.float.win_id or window.is_visible(M.float.win_id)) then
+		id = artwork.video_id(state)
+	end
+	local lines, highlights, slot = build_player_content(state, width, false, id)
+	return lines, highlights, slot, id
 end
 
 local function build_panel_content(state, width)
@@ -151,6 +166,17 @@ end
 
 ---------- FLOATING MINI HUD ----------
 
+local function render_mini(lines, hls, slot, id)
+	local hash = table.concat(lines, "\n")
+	if M.float.last_hash ~= hash then
+		M.float.last_hash = hash
+		window.render(M.float.buf_id, lines, hls)
+	end
+	-- Downloads can finish while playback is paused and the text is unchanged.
+	if slot and slot.y + slot.height > vim.api.nvim_win_get_height(M.float.win_id) then slot = nil end
+	artwork.mini:update(id, slot, M.float.win_id, M.float.buf_id)
+end
+
 function M.refresh_float()
 	if not M.float.win_id or not vim.api.nvim_win_is_valid(M.float.win_id) then
 		M.close_float()
@@ -159,16 +185,10 @@ function M.refresh_float()
 
 	local width = window.clamp_size(M.config.width or 54, 10)
 	local state = state_mod.get_current()
-	local lines, hls = build_mini_content(state, width)
+	local lines, hls, slot, id = build_mini_content(state, width)
 
 	window.resize(M.float.win_id, width, #lines, M.config.position)
-	local hash = table.concat(lines, "\n")
-	if M.float.last_hash == hash then
-		return
-	end
-	M.float.last_hash = hash
-
-	window.render(M.float.buf_id, lines, hls)
+	render_mini(lines, hls, slot, id)
 end
 
 function M.open_float()
@@ -184,7 +204,7 @@ function M.open_float()
 
 	local width = window.clamp_size(M.config.width or 54, 10)
 	local state = state_mod.get_current()
-	local lines, hls = build_mini_content(state, width)
+	local lines, hls, slot, id = build_mini_content(state, width)
 	local height = #lines
 
 	local win_info = window.open_float({
@@ -199,10 +219,13 @@ function M.open_float()
 
 	M.float.win_id = win_info.win
 	M.float.buf_id = win_info.buf
-	M.float.last_hash = table.concat(lines, "\n")
-
-	window.render(M.float.buf_id, lines, hls)
+	render_mini(lines, hls, slot, id)
 	setup_keymaps(M.float.buf_id, true)
+
+	vim.api.nvim_create_autocmd({ "TabLeave", "VimLeavePre", "ColorScheme" }, {
+		group = vim.api.nvim_create_augroup("YTPlayerMini", { clear = true }),
+		callback = function() artwork.mini:clear() end,
+	})
 
 	M.float.update_timer = uv.new_timer()
 	M.float.update_timer:start(
@@ -227,6 +250,8 @@ function M.open_float()
 end
 
 function M.close_float(wiping)
+	artwork.mini:clear()
+	pcall(vim.api.nvim_del_augroup_by_name, "YTPlayerMini")
 	if M.float.update_timer then
 		pcall(function()
 			M.float.update_timer:stop()

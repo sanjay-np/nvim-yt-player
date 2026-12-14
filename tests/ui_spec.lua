@@ -336,6 +336,295 @@ local function run()
 		hub.close()
 	end
 	vim.fn.has = original_has
+
+	-- Cover art shares the real hub layout while the downloader and renderer are stubbed.
+	local original_stdpath, original_executable = vim.fn.stdpath, vim.fn.executable
+	local original_jobstart, original_jobstop = vim.fn.jobstart, vim.fn.jobstop
+	local original_image = package.loaded.image
+	local original_tmux = vim.env.TMUX
+	local cover = require("yt-player.ui.components.cover")
+	local original_available, original_decode = cover.available, cover.decode
+	local temporary_cache = vim.fn.tempname()
+	local downloads, cancelled, placed, cleared = {}, {}, {}, 0
+	local date_jobs = {}
+	vim.env.TMUX = nil
+	cover.available = function() return false end
+	vim.fn.stdpath = function(kind) return kind == "cache" and temporary_cache or original_stdpath(kind) end
+	vim.fn.executable = function(name) return (name == "yt-dlp" or name == "curl") and 1 or original_executable(name) end
+	vim.fn.jobstart = function(args, opts)
+		if vim.tbl_contains(args, "--print") then
+			date_jobs[#date_jobs + 1] = { url = args[#args], opts = opts }
+			return 1000 + #date_jobs
+		end
+		downloads[#downloads + 1] = { command = args[1], url = args[#args], opts = opts }
+		return #downloads
+	end
+	vim.fn.jobstop = function(job) cancelled[job] = true end
+	package.loaded.image = {
+		from_file = function(path, slot)
+			check(vim.fn.filereadable(path) == 1, "Placed artwork before it was cached")
+			return {
+				render = function(self)
+					self.is_rendered = true
+					table.insert(placed, slot)
+				end,
+				clear = function() cleared = cleared + 1 end,
+			}
+		end,
+	}
+	local function vinyl_visible()
+		return table.concat(api.nvim_buf_get_lines(hub.buf_id, 0, -1, false)):find(".───────.", 1, true) ~= nil
+	end
+	local first_url = "https://www.youtube.com/watch?v=fixture0001"
+	local second_url = "https://www.youtube.com/watch?v=fixture0002"
+	state.connected, state.playlist_pos = true, 0
+	state.playlist = {
+		{ filename = "https://youtu.be/fixture0001", title = "First cover" },
+		{ filename = "https://music.youtube.com/watch?v=fixture0002", title = "Second cover" },
+	}
+	check(yt.config.ui.cover_art, "Cover art is disabled by default")
+	yt.config.ui.cover_art = false
+	size(120, 38)
+	-- Missing publication dates load only for the settled selection, even with artwork off.
+	hub.open(2)
+	hub.search_results = {
+		{ title = "First", url = first_url },
+		{ title = "Second", id = "fixture0002" },
+		{ title = "Dated", id = "fixture0003", upload_date = "20240229" },
+	}
+	local function has_date(date)
+		return table.concat(api.nvim_buf_get_lines(hub.buf_id, 0, -1, false)):find("PUBLISHED " .. date, 1, true)
+	end
+	hub.refresh()
+	hub.select(2)
+	check(#date_jobs == 0 and has_date("—"), "Search did not reserve a date row while browsing")
+	check(vim.wait(1000, function() return #date_jobs > 0 end, 10), "Selected date lookup never started")
+	check(#date_jobs == 1 and date_jobs[1].url == second_url, "Date lookup requested the wrong video")
+	date_jobs[1].opts.on_stdout(1001, { "20260306", "" })
+	date_jobs[1].opts.on_exit(1001, 0)
+	hub.refresh()
+	check(has_date("2026-03-06"), "Fetched publication date was not formatted")
+	hub.select(1)
+	check(vim.wait(1000, function() return #date_jobs == 2 end, 10), "Missing second date request")
+	hub.select(3)
+	check(cancelled[1002] and has_date("2024-02-29"), "Selection did not cancel the lookup and show the supplied date")
+	date_jobs[2].opts.on_stdout(1002, { "20210101", "" })
+	date_jobs[2].opts.on_exit(1002, 0)
+	hub.select(2)
+	check(has_date("2026-03-06") and not hub.search_results[1].upload_date, "A stale lookup replaced a cached date")
+	hub.close()
+
+	hub.open(1)
+	check(#downloads == 0 and vinyl_visible(), "Cover art fetched before opt-in")
+	player.open_float()
+	check(#downloads == 0, "Mini ignored disabled artwork")
+	yt.config.ui.cover_art = true
+	hub.refresh()
+	player.refresh_float()
+	player.close_float()
+	hub.refresh()
+	check(#downloads == 1 and not cancelled[1] and downloads[1].url == first_url and vinyl_visible(),
+		"Closing the mini cancelled or duplicated the Deck's download")
+	state.playlist_pos = 1
+	hub.refresh()
+	check(cancelled[1] and downloads[2].url == second_url, "Track change kept the previous cover fetch")
+	downloads[1].opts.on_exit(1, 0)
+	check(#placed == 0, "Cancelled cover fetch placed an image")
+	vim.fn.writefile({ "cover fixture" }, downloads[2].opts.cwd .. "/cover.jpg")
+	downloads[2].opts.on_exit(2, 0)
+	hub.refresh()
+	hub.refresh()
+	check(#placed == 1 and not vinyl_visible(), "Cached image did not replace the vinyl")
+	local top = api.nvim_buf_get_lines(hub.buf_id, placed[1].y, placed[1].y + 1, false)[1]
+	check(placed[1].x == 4 and top:sub(1, #"  │ ") == "  │ ", "Cover was placed outside the framed artwork slot")
+	size(80, 24)
+	check(#placed == 2 and placed[2].height < placed[1].height and cleared == 1, "Resize kept the old cover geometry")
+	hub.switch_tab(3)
+	check(cleared == 2, "Switching tabs left the cover visible")
+	hub.switch_tab(1)
+	check(#placed == 3 and #downloads == 2, "Returning to the Deck refetched a cached cover")
+	state.playlist[2] = { filename = "https://example.org/stream?v=fixture0002", title = "Internet radio" }
+	hub.refresh()
+	check(cleared == 3 and #downloads == 2 and vinyl_visible(), "A non-YouTube track kept or fetched a cover")
+	state.playlist_pos = 0
+	hub.refresh()
+	downloads[3].opts.on_exit(3, 1)
+	hub.refresh()
+	check(#downloads == 3 and vinyl_visible(), "A failed download was repeated on redraw or hid the vinyl")
+	state.playlist[2].filename = second_url
+	state.playlist_pos = 1
+	hub.refresh()
+	hub.close()
+	check(#placed == 4 and cleared == 4, "Closing the Deck left the cover visible")
+
+	-- tmux can draw the cached thumbnail with ordinary true-color cells.
+	vim.env.TMUX = "/tmp/yt-player-test-tmux"
+	cover.available = function() return true end
+	local decodes = {}
+	cover.decode = function(path, width, height, callback)
+		check(vim.fn.filereadable(path) == 1, "Cell renderer did not reuse the thumbnail cache")
+		table.insert(decodes, { width = width, height = height, done = callback })
+	end
+	hub.open(1)
+	local decode = decodes[1]
+	local rgb = string.char(16, 64, 128, 255)
+	decode.done(rgb:rep(decode.width * decode.height * 2))
+	hub.refresh()
+	local content = table.concat(api.nvim_buf_get_lines(hub.buf_id, 0, -1, false))
+	check(content:find("▀▀", 1, true) and not vinyl_visible(), "tmux kept the vinyl instead of rendering cover pixels")
+	local pixel = api.nvim_get_hl(0, { name = "YtPlayerCover1_1" })
+	check(pixel.fg == 0x104080 and pixel.bg == 0x104080, "Cover pixels lost their decoded color")
+	check(#downloads == 3 and #placed == 4 and #decodes == 1, "tmux attempted native graphics or repeated cover work")
+	player.open_float()
+	local mini_decode = decodes[2]
+	check(mini_decode and mini_decode.width == 17 and mini_decode.height == 5, "Mini did not decode the compact cover")
+	mini_decode.done(string.char(34, 51, 68, 255):rep(17 * 5 * 2))
+	player.refresh_float()
+	local mini_rows = fits(player.float.win_id, player.float.buf_id, true)
+	check(mini_rows[2]:find("  │ " .. ("▀"):rep(17), 1, true) == 1, "Mini artwork is outside the record slot")
+	check(api.nvim_get_hl(0, { name = "YtPlayerMiniCover1_1" }).fg == 0x223344
+		and api.nvim_get_hl(0, { name = "YtPlayerCover1_1" }).fg == 0x104080, "Mini changed the Deck's cover colors")
+	hub.close()
+	player.refresh_float()
+	check(#decodes == 2 and #downloads == 3, "Closing the Deck invalidated the mini cover")
+	size(40, 20)
+	player.refresh_float()
+	check(not table.concat(fits(player.float.win_id, player.float.buf_id, true)):find("▀", 1, true),
+		"Mini artwork overlapped controls at narrow widths")
+	player.close_float()
+
+	if vim.base64 and api.nvim_ui_send then
+		local kitty = require("yt-player.ui.components.kitty")
+		local original_prepare, original_png, original_send = kitty.prepare, cover.png, api.nvim_ui_send
+		local transfers, png_done = {}, nil
+		kitty.prepare = function(callback) callback(true) end
+		cover.png = function(_, callback)
+			png_done = callback
+			return { is_closing = function() return true end }
+		end
+		api.nvim_ui_send = function(bytes) transfers[#transfers + 1] = bytes end
+		size(120, 38)
+		hub.open(1)
+		local png = "\137PNG\r\n\26\n\0\0\0\13IHDR\0\0\2\0\0\0\1\32" .. string.rep("fixture", 800)
+		png_done(png)
+		hub.refresh()
+		local grid = table.concat(api.nvim_buf_get_lines(hub.buf_id, 0, -1, false))
+		local _, anchors = grid:gsub(vim.fn.nr2char(0x10EEEE), "")
+		check(anchors == 1, "Native cover did not use a single anchor cell")
+		local image, anchor = transfers[1]:match("a=p,i=(%d+),p=1,P=(%d+),Q=1,c=19,q=2")
+		check(image and anchor and image ~= anchor and transfers[1]:find("\27Ptmux;", 1, true), "PNG was not placed relative to its anchor through tmux")
+		local payload = {}
+		for chunk in transfers[1]:gmatch("_G[^;]+;([A-Za-z0-9+/=]+)") do payload[#payload + 1] = chunk end
+		check(vim.base64.decode(table.remove(payload, 1)) == string.rep("\0", 4), "The native cover anchor was not transparent")
+		check(#payload > 1 and vim.base64.decode(table.concat(payload)) == png, "Native PNG chunks were incomplete")
+		hub.switch_tab(3)
+		check(transfers[2] and transfers[2]:find("a=d,d=I,i=" .. image .. ",", 1, true)
+			and transfers[2]:find("a=d,d=I,i=" .. anchor .. ",", 1, true), "Leaving the Deck did not free the native cover and anchor")
+		hub.close()
+
+		size(150, 44)
+		hub.open(2)
+		hub.search_results = { { title = "Native search cover", url = second_url } }
+		hub.refresh()
+		png_done(png)
+		hub.refresh()
+		local marks = api.nvim_buf_get_extmarks(hub.buf_id, require("yt-player.ui.window").ns, 0, -1, { details = true })
+		local artwork_rows, column = 0, nil
+		for _, mark in ipairs(marks) do
+			local info = mark[4]
+			if info.virt_text and info.virt_text[1][2] == "YtPlayerCoverImage" then
+				artwork_rows = artwork_rows + 1
+				column = column or info.virt_text_win_col
+				check(info.virt_text_pos == "win_col" and vim.fn.strdisplaywidth(info.virt_text[1][1]) == 1,
+					"Native Search cover did not use one fixed-column anchor cell")
+			end
+		end
+		check(artwork_rows == 1 and column > 60, "Native Search cover drew more than one row of placeholders")
+		local search_anchor = api.nvim_get_hl(0, { name = "YtPlayerCoverImage" }).fg
+		player.open_float()
+		png_done(png)
+		player.refresh_float()
+		local mini_anchor = api.nvim_get_hl(0, { name = "YtPlayerMiniCoverImage" }).fg
+		check(mini_anchor and mini_anchor ~= search_anchor and transfers[4]:find("P=" .. mini_anchor .. ",Q=1,c=17,", 1, true),
+			"Native mini cover did not get its own placement")
+		local mini = fits(player.float.win_id, player.float.buf_id, true)
+		check(mini[2]:find("  │ " .. vim.fn.nr2char(0x10EEEE), 1, true) == 1, "Mini cover anchor is misplaced")
+		state.playlist_pos = 0
+		player.refresh_float()
+		check(transfers[5]:find("d=I,i=" .. mini_anchor .. ",", 1, true) and downloads[#downloads].url == first_url,
+			"Skipping tracks did not replace the mini cover")
+		api.nvim_win_close(player.float.win_id, true)
+		check(cancelled[#downloads] and #transfers == 5 and api.nvim_get_hl(0, { name = "YtPlayerCoverImage" }).fg == search_anchor,
+			"Closing the mini left a download running or disrupted Search")
+		state.playlist_pos = 1
+		hub.close()
+		kitty.prepare, cover.png, api.nvim_ui_send = original_prepare, original_png, original_send
+	end
+
+	-- Search previews follow the selection independently of playback and share the Deck cache.
+	vim.env.TMUX = nil
+	cover.available = function() return false end
+	state.connected = false
+	local download_count, placed_count = #downloads, #placed
+	local thumbnail = "https://i.ytimg.com/vi/fixture0004/hq720.jpg"
+	size(150, 44)
+	hub.open(2)
+	hub.search_results = {
+		{ title = "Skip past me", id = "fixture0003", thumbnail = "https://i.ytimg.com/vi/fixture0003/hq720.jpg" },
+		{ title = "New preview", id = "fixture0004", thumbnail = thumbnail, upload_date = "20260306" },
+		{ title = "From the Deck cache", url = second_url },
+	}
+	hub.refresh()
+	hub.select(2)
+	check(#downloads == download_count, "Quick selection changes started artwork downloads immediately")
+	check(vim.wait(750, function() return #downloads > download_count end, 10), "Settled search result did not request a preview")
+	local request = downloads[download_count + 1]
+	check(request.command == "curl" and request.url == thumbnail, "Search ignored the selected thumbnail URL")
+	vim.fn.writefile({ "\255\216\255fixture" }, request.opts.cwd .. "/cover.jpg", "b")
+	request.opts.on_exit(download_count + 1, 0)
+	hub.refresh()
+	local search_slot = placed[placed_count + 1]
+	local search_rows = fits(hub.win_id, hub.buf_id, true)
+	local search_lines = table.concat(search_rows)
+	check(search_slot, "Search did not place the selected artwork")
+	local art_row = search_slot.y + 1
+	local title_column = vim.fn.strdisplaywidth(search_rows[art_row]:sub(1, hub.pane_columns[art_row]))
+	local pane_width = vim.fn.strdisplaywidth(search_rows[art_row]) - title_column - vim.fn.strdisplaywidth(" │")
+	check(search_slot.x == title_column and search_slot.width == pane_width and search_slot.height >= 12,
+		"Search artwork did not align with and fill Track Details")
+	local details_row, shortcuts_row
+	for row, line in ipairs(search_rows) do
+		if line:find("TRACK DETAILS", 1, true) then details_row = row end
+		if line:find("[Enter] Play  [a] Queue  [s] Save", 1, true) then shortcuts_row = row end
+	end
+	check(details_row and shortcuts_row and art_row + search_slot.height < details_row and details_row < shortcuts_row,
+		"Search preview does not place the cover, details, and shortcuts in order")
+	check(search_lines:find("TRACK DETAILS", 1, true) and search_lines:find("New preview", 1, true), "Preview hid track details")
+	check(has_date("2026-03-06"), "Preview hid the publication date")
+	selection_visible(1, 2)
+	hub.select(3)
+	check(#placed == placed_count + 2 and #downloads == download_count + 1, "Search refetched the Deck's cached cover")
+	size(80, 24)
+	check(#placed == placed_count + 2 and not require("yt-player.ui.artwork").hub:display("fixture0002"), "Compact Search retained an image without Track Details")
+	size(150, 44)
+	hub.select(1)
+	check(vim.wait(750, function() return #downloads > download_count + 1 end, 10), "New preview did not start")
+	local pending = download_count + 2
+	downloads[pending].opts.on_exit(pending, 22)
+	local fallback = downloads[pending + 1]
+	check(fallback.command == "yt-dlp" and fallback.url == "https://www.youtube.com/watch?v=fixture0003", "Failed CDN preview did not fall back to yt-dlp")
+	hub.select(2)
+	check(cancelled[pending + 1], "Changing search selection kept a stale download running")
+	fallback.opts.on_exit(pending + 1, 0)
+	check(#downloads == pending + 1, "A late preview response started another download")
+	hub.close()
+
+	vim.env.TMUX = original_tmux
+	cover.available, cover.decode = original_available, original_decode
+	vim.fn.stdpath, vim.fn.executable = original_stdpath, original_executable
+	vim.fn.jobstart, vim.fn.jobstop = original_jobstart, original_jobstop
+	package.loaded.image = original_image
+	vim.fn.delete(temporary_cache, "rf")
 	print(string.format("UI regression checks passed (%d assertions)", checks))
 end
 

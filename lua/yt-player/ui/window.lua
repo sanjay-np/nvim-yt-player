@@ -164,7 +164,7 @@ end
 --- Render lines to buffer with optional extmarks and highlights
 ---@param buf number
 ---@param lines string[]
----@param highlights table[]|nil list of { line: number, hl: string, col_start?: number, col_end?: number, virt_text?: table, virt_text_pos?: string }
+---@param highlights table[]|nil list of { line: number, hl: string, col_start?: number, col_end?: number, virt_text?: table, virt_text_pos?: string, virt_text_win_col?: number }
 function M.render(buf, lines, highlights)
 	if not buf or not vim.api.nvim_buf_is_valid(buf) then
 		return
@@ -190,6 +190,7 @@ function M.render(buf, lines, highlights)
 				pcall(vim.api.nvim_buf_set_extmark, buf, M.ns, h.line, 0, {
 					virt_text = h.virt_text,
 					virt_text_pos = h.virt_text_pos or "right_align",
+					virt_text_win_col = h.virt_text_win_col,
 				})
 			elseif h.hl then
 				pcall(

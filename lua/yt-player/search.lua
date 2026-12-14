@@ -9,7 +9,7 @@ local state_mod = require("yt-player.state")
 -- =============================================================================
 
 --- Search YouTube asynchronously using yt-dlp
---- Returns results via callback: list of { title, url, duration, channel, id, upload_date }
+--- Returns results via callback: list of { title, url, duration, channel, id, upload_date, thumbnail }
 ---@param query string  Search query
 ---@param count number|nil  Number of results (default 10)
 ---@param offset number|nil  Number of results to skip (default 0)
@@ -117,6 +117,10 @@ function M.search(query, count, offset, callback)
 						local item_id = type(item.id) == "string" and item.id or ""
 						local upload_date = type(item.upload_date) == "string" and item.upload_date
 							or (type(item.release_date) == "string" and item.release_date or nil)
+						local thumbnails = type(item.thumbnails) == "table" and item.thumbnails or {}
+						local best = thumbnails[#thumbnails]
+						local thumbnail = type(item.thumbnail) == "string" and item.thumbnail
+							or (type(best) == "table" and type(best.url) == "string" and best.url or nil)
 
 						table.insert(results, {
 							title = item_title,
@@ -125,6 +129,7 @@ function M.search(query, count, offset, callback)
 							channel = ch,
 							id = item_id,
 							upload_date = upload_date,
+							thumbnail = thumbnail,
 						})
 					end
 				end
@@ -142,6 +147,25 @@ function M.search(query, count, offset, callback)
 	end)
 
 	return handle
+end
+
+--- Flat search often omits dates. Request just the selected video's metadata.
+function M.fetch_upload_date(id, callback)
+	local date
+	local ok, job = pcall(vim.fn.jobstart, {
+		"yt-dlp", "--ignore-config", "--no-playlist", "--skip-download", "--ignore-no-formats-error",
+		"--socket-timeout", "6", "--retries", "0", "--extractor-retries", "0",
+		"--extractor-args", "youtube:player_client=web;player_skip=js,configs;skip=hls,dash",
+		"--print", "%(upload_date,release_date)s", "--", "https://www.youtube.com/watch?v=" .. id,
+	}, {
+		stdout_buffered = true,
+		on_stdout = function(_, lines)
+			date = lines[1] and lines[1]:match("^(%d%d%d%d%d%d%d%d)%s*$")
+		end,
+		on_exit = function(_, code) callback(code == 0 and date or nil) end,
+	})
+	if ok and job > 0 then return job end
+	callback(nil)
 end
 
 --- Fetch a full YouTube playlist and append all tracks to mpv queue

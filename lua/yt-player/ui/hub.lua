@@ -7,6 +7,7 @@ local state_mod = require("yt-player.state")
 local theme = require("yt-player.ui.theme")
 local window = require("yt-player.ui.window")
 local views = require("yt-player.ui.views")
+local artwork = require("yt-player.ui.artwork")
 local visualizer = require("yt-player.ui.components.visualizer")
 
 M.win_id = nil
@@ -360,6 +361,32 @@ local hints = {
 	" [Enter] Replay  [a] Queue  [s] Save  [?] Help  [q] Close ",
 }
 
+local date_request
+local function update_search_date(item)
+	if date_request and date_request.item ~= item then
+		local job = date_request.job
+		date_request = nil
+		if job then pcall(vim.fn.jobstop, job) end
+	end
+	if not item or item.upload_date then return end
+	if not date_request then
+		local id = artwork.search_id(item)
+		if not id then return end
+		date_request = { item = item, id = id, fetch_at = uv.now() + 350 }
+	end
+	-- Use the hub's refresh timer to debounce selection changes. A failed
+	-- lookup stays idle until the user leaves this result.
+	local request = date_request
+	if request.fetch_at and uv.now() >= request.fetch_at then
+		request.fetch_at = nil
+		request.job = require("yt-player.search").fetch_upload_date(request.id, function(date)
+			if date_request ~= request then return end
+			request.job = nil
+			item.upload_date = date
+		end)
+	end
+end
+
 --- Render one bounded viewport, keeping tabs and search input visible.
 function M.refresh()
 	if not M.win_id or not vim.api.nvim_win_is_valid(M.win_id) then return end
@@ -370,7 +397,20 @@ function M.refresh()
 	elseif M.active_tab ~= 4 then M.selection[M.active_tab] = index end
 	local width = vim.api.nvim_win_get_width(M.win_id)
 	local height = vim.api.nvim_win_get_height(M.win_id)
-	local lines, highlights, rows, indices = views.render(M, width, height)
+	local cover_id, preview
+	local visible = not M.help and window.is_visible(M.win_id)
+	if require("yt-player").config.ui.cover_art and visible then
+		if M.active_tab == 1 then
+			cover_id = artwork.video_id(state_mod.get_current())
+		elseif M.active_tab == 2 then
+			preview = M.search_results[index]
+			cover_id = artwork.search_id(preview)
+		end
+	end
+	local cover_visible, cover_frame = artwork.hub:display(cover_id)
+	local cover = cover_id and { visible = cover_visible, frame = cover_frame } or nil
+	local lines, highlights, rows, indices, art_slot, details_item = views.render(M, width, height, cover)
+	update_search_date(visible and details_item or nil)
 	M.item_rows, M.row_indices = rows, indices
 	window.render(M.buf_id, lines, highlights)
 	local footer = width >= 64 and hints[M.active_tab] or " [/] Search  [?] Help  [q] Close "
@@ -379,11 +419,13 @@ function M.refresh()
 	vim.api.nvim_win_call(M.win_id, function()
 		vim.fn.winrestview({ topline = 1, leftcol = 0 })
 	end)
+	artwork.hub:update(cover_id, art_slot, M.win_id, M.buf_id, preview)
 	if M.active_tab == 2 then M.ensure_search_prompt(false) else M.close_search_prompt() end
 end
 
 function M.show_help()
 	if M.help then window.safe_close(M.help.win, M.help.buf); M.help = nil; return end
+	artwork.hub:clear()
 	local lines = {
 		"  NAVIGATION",
 		"  1–5 / Tab / Shift-Tab   Switch tabs / playlist panes",
@@ -796,6 +838,7 @@ function M.open(tab_idx, search_query)
 			M.refresh()
 		end,
 	})
+	vim.api.nvim_create_autocmd({ "TabLeave", "VimLeavePre", "ColorScheme" }, { group = group, callback = function() artwork.hub:clear() end })
 	M.update_timer = uv.new_timer()
 	M.update_timer:start(250, 250, vim.schedule_wrap(function()
 		if M.win_id and vim.api.nvim_win_is_valid(M.win_id) then M.refresh() else M.close() end
@@ -810,6 +853,8 @@ local is_closing = false
 function M.close(wiping)
 	if is_closing then return end
 	is_closing = true
+	artwork.hub:clear()
+	update_search_date(nil)
 	M.search_generation = M.search_generation + 1
 	M.stop_search_job()
 	M.search_loading, M.search_loading_more = false, false

@@ -63,6 +63,7 @@ M.config = {
 		theme = "auto", -- "auto" (adapts to colorscheme)
 		border = "rounded", -- "rounded", "single", "double", "solid", "none"
 		visualizer = "wave", -- "wave", "bars", "dots", "none"
+		cover_art = true, -- Display YouTube thumbnails in the Deck, mini player, and Search
 		mini = {
 			position = "top_right", -- "top_right", "bottom_right", "center"
 			width = 54,

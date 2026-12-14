@@ -41,11 +41,12 @@ The player opens as a framed terminal music station: an animated record deck, a 
 - **🎨 Terminal Media Station (`:YT`)**:
   - Opens the **TUI Music Station & Unified Hub** (inspired by `cmus` and `ncmpcpp`) featuring an animated vinyl deck, interactive progress bar, live music visualizer, structured queue table, and persistent transport bar.
   - Tabbed interface across **Deck**, **Search**, **Queue**, **Playlists**, and **History**. Reopening with `:YT` always opens the main **Deck** tab by default and starts with a clean search prompt.
+  - Display YouTube thumbnails in the Deck and for the selected result in Search. See [Cover artwork](#cover-artwork).
 - **🪟 Compact Player Layouts**:
-  - `:YT mini` — Toggles a floating **Mini HUD** in the top-right corner with record artwork, playback progress, visualizer, and next-track preview.
+  - `:YT mini` — Toggles a floating **Mini HUD** in the top-right corner with the current track’s cover art, playback progress, visualizer, and next-track preview.
   - `:YT player` — Toggles a docked sidebar panel with the same deck and framed queue.
 - **🔍 YouTube Search with Instant Preview (`:YT search`)**:
-  - Search YouTube directly from Neovim. Browse titles, channels, and track durations. Play immediately (`<CR>`), append to queue (`a`), save to playlist (`s`), or paginate for more results (`L`).
+  - Search YouTube directly from Neovim. Browse titles, channels, and track durations. Track Details shows the selected video's publication date when available. Play immediately (`<CR>`), append to queue (`a`), save to playlist (`s`), or paginate for more results (`L`).
 - **📝 Interactive Table Queue Editor (`:YT queue_edit`)**:
   - Reorder tracks interactively with `J`/`K`, remove with `dd`, or shuffle the entire queue with `S`. Currently playing track is highlighted in bold green.
 - **📁 Master-Detail Playlists Manager (`:YT playlists`)**:
@@ -296,6 +297,7 @@ require("yt-player").setup({
     theme = "auto",      -- automatically inherits your active colorscheme
     border = "rounded",  -- "rounded", "single", "double", "solid", "none"
     visualizer = "wave", -- "wave", "bars", "dots", "none"
+    cover_art = true,     -- false to disable artwork in the Deck, mini player, and Search
     mini = {
       position = "top_right", -- "top_right", "bottom_right", "center"
       width = 54,
@@ -359,6 +361,12 @@ require("yt-player").setup({
   sponsorblock = false, -- true: skip sponsor, intro, outro, self-promo, and non-music segments (needs curl)
 })
 ```
+
+### Cover artwork
+
+With Neovim 0.12+, FFmpeg, and `termguicolors`, the player displays YouTube thumbnails as PNGs in Ghostty 1.4+ and Kitty 0.31+. Artwork appears in Now Playing, the mini player (`:YT mini`), and Search Track Details when there is room. The mini player shows the current track’s cover at widths of 46 columns or more. Inside tmux the player enables graphics passthrough for the active Neovim pane if needed and restores the pane's previous setting when Neovim exits. It uses colored cells when native graphics are unavailable. [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/#relative-placements)
+
+Thumbnails are downloaded in the background and cached under `stdpath("cache")/nvim-yt-player/artwork`. The Deck, mini player, and Search share the cache. The Deck and mini player show a record while the cover loads or when artwork is unavailable. image.nvim remains available as an optional renderer. [image.nvim setup](https://github.com/3rd/image.nvim#installation)
 
 ---
 

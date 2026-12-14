@@ -22,7 +22,7 @@ local function relative_time(timestamp)
 	return math.floor(age / 86400) .. "d ago"
 end
 
-function M.render(hub, width, height)
+function M.render(hub, width, height, cover)
 	local state = require("yt-player.state").get_current()
 	local active_item = (state.playlist or {})[(state.playlist_pos or 0) + 1]
 	local active_url = active_item and (active_item.filename or active_item.url)
@@ -30,6 +30,7 @@ function M.render(hub, width, height)
 		return active_url ~= nil and (item.url or item.filename) == active_url
 	end
 	local lines, highlights = {}, {}
+	local art_slot, details_item
 	local rows = { {}, {} }
 	local indices = { {}, {} }
 	local content_width = math.max(1, width - 4)
@@ -162,8 +163,17 @@ function M.render(hub, width, height)
 	hub.header_height = #lines
 
 	if hub.active_tab == 1 and height >= 15 then
-		local panel_lines, panel_highlights = deck.render(state, content_width, { tall = height >= 26 })
+		local panel_lines, panel_highlights, slot = deck.render(state, content_width, {
+			tall = height >= 26,
+			cover_visible = cover and cover.visible,
+			cover_frame = cover and cover.frame,
+		})
 		local offset = #lines
+		if slot then
+			slot.x = slot.x + 2
+			slot.y = slot.y + offset
+			art_slot = slot
+		end
 		for _, line in ipairs(panel_lines) do body(line) end
 		for _, mark in ipairs(panel_highlights) do
 			highlight(mark.line + offset + 1, mark.hl, (mark.col_start or 0) + 2, mark.col_end == -1 and -1 or mark.col_end + 2)
@@ -219,28 +229,47 @@ function M.render(hub, width, height)
 		body(status, group)
 		local boxed = height >= 12
 		if #hub.search_results > 0 then
-			if boxed then body(layout.rule(content_width, "SEARCH RESULTS", "Enter PLAY · a QUEUE · s SAVE"), "YtPlayerFrame")
+			local split = width >= 96 and height >= 18
+			local shortcuts = not split and "Enter PLAY · a QUEUE · s SAVE" or nil
+			if boxed then body(layout.rule(content_width, "SEARCH RESULTS", shortcuts), "YtPlayerFrame")
 			elseif height >= 14 then divider() end
 			local inner = boxed and content_width - 4 or content_width
-			local split = width >= 96 and height >= 18
 			local left_width = split and math.floor((inner - 3) * 0.58) or inner
 			local right_width = inner - left_width - 3
+			local capacity = math.max(1, height - #lines - 1)
 			local details = {}
+			local preview_frame, details_offset = nil, 0
 			local item = hub.search_results[hub.search_selected_idx]
 			if split and item then
-				table.insert(details, "TRACK DETAILS")
-				table.insert(details, "")
-				for _, line in ipairs(layout.wrap(utils.resolve_title(item, state), right_width, 3)) do table.insert(details, line) end
-				table.insert(details, "")
-				table.insert(details, item.channel or "Unknown channel")
-				table.insert(details, "DURATION  " .. (duration(item) ~= "" and duration(item) or "LIVE / UNKNOWN"))
-				if item.upload_date then table.insert(details, "UPLOADED  " .. item.upload_date) end
-				table.insert(details, "")
-				table.insert(details, "[Enter] Play now")
-				table.insert(details, "[a] Add to queue")
-				table.insert(details, "[s] Save to playlist")
+				details_item = item
+				table.insert(details, { "TRACK DETAILS", "YtPlayerAccent" })
+				for _, line in ipairs(layout.wrap(utils.resolve_title(item, state), right_width, 3)) do
+					table.insert(details, { line, "YtPlayerTitleText" })
+				end
+				table.insert(details, { item.channel or "Unknown channel", "YtPlayerArtist" })
+				local length = duration(item)
+				table.insert(details, { "DURATION  " .. (length ~= "" and length or "LIVE / UNKNOWN"), "YtPlayerMuted" })
+				local date = (item.upload_date or ""):gsub("^(%d%d%d%d)(%d%d)(%d%d)$", "%1-%2-%3")
+				table.insert(details, { "PUBLISHED " .. (date ~= "" and date or "—"), "YtPlayerMuted" })
+				table.insert(details, {})
+				table.insert(details, { "[Enter] Play  [a] Queue  [s] Save", "YtPlayerKeyHint" })
+				-- Fit a 16:9 preview into the remaining rows, assuming cells are twice as tall as they are wide.
+				local available_rows = math.min(16, capacity - #details - 1)
+				if cover and available_rows >= 4 then
+					local art_width = math.min(right_width, math.floor(available_rows * 32 / 9))
+					local art_height = math.ceil(art_width * 9 / 32)
+					art_slot = {
+						x = 7 + left_width,
+						y = #lines,
+						width = art_width,
+						height = art_height,
+					}
+					if cover.frame and #cover.frame == art_height and vim.fn.strdisplaywidth(cover.frame[1].text) == art_width then
+						preview_frame = cover.frame
+					end
+					details_offset = art_height + 1
+				end
 			end
-			local capacity = math.max(1, height - #lines - 1)
 			local first, last = layout.viewport(#hub.search_results, hub.search_selected_idx, capacity)
 			for offset = 1, boxed and capacity or math.min(capacity, math.max(last - first + 1, #details)) do
 				local index = first + offset - 1
@@ -248,7 +277,23 @@ function M.render(hub, width, height)
 				local left = result and track(result, index, left_width, index == hub.search_selected_idx, duration(result), is_current(result)) or ""
 				local group = index == hub.search_selected_idx and "YtPlayerSelected" or (result and is_current(result) and "YtPlayerPlaying" or "YtPlayerText")
 				if split then
-					split_panel(left, details[offset] or "", left_width, right_width, group, offset <= 5 and "YtPlayerTitleText" or "YtPlayerMuted")
+					local detail = details[offset - details_offset]
+					local pixels = preview_frame and preview_frame[offset]
+					local right = detail and detail[1] or (pixels and not pixels.overlay and pixels.text or "")
+					split_panel(left, right, left_width, right_width, group, detail and detail[2])
+					if pixels and pixels.overlay then
+						table.insert(highlights, {
+							line = #lines - 1,
+							virt_text = { pixels.overlay },
+							virt_text_pos = "overlay",
+							virt_text_win_col = art_slot.x,
+						})
+					elseif pixels then
+						local first_byte = hub.pane_columns[#lines]
+						for _, mark in ipairs(pixels.marks) do
+							highlight(#lines, mark.group, first_byte + mark.first, first_byte + mark.last)
+						end
+					end
 				elseif boxed then panel(left, group)
 				else body(left, group) end
 				if result then map_row(1, index) end
@@ -345,7 +390,7 @@ function M.render(hub, width, height)
 		body(deck.transport(state, content_width), "YtPlayerTransport")
 	end
 	if legacy_footer then body("/ Search   ·   ? Help   ·   q Close", "YtPlayerKeyHint") end
-	return lines, highlights, rows, indices
+	return lines, highlights, rows, indices, art_slot, details_item
 end
 
 return M

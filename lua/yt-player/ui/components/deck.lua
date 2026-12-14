@@ -49,7 +49,9 @@ function M.render(state, width, opts)
 	local artist = has_track and (state.artist or "Unknown artist") or "/ Search YouTube   ·   Enter Play   ·   a Queue"
 	local status = state.playing and "● PLAYING" or (has_track and "Ⅱ PAUSED" or "○ STANDBY")
 	local style = opts.style or visualizer.current_style
-	local art = visualizer.record(state.playing and style ~= "none", not tall)
+	local cover = opts.cover_frame
+	if cover and (#cover ~= row_count or vim.fn.strdisplaywidth(cover[1].text) ~= art_width) then cover = nil end
+	local art = (opts.cover_visible or cover) and {} or visualizer.record(state.playing and style ~= "none", not tall)
 	local controls = "[b] " .. theme.icon("prev") .. "   [Space] " .. theme.icon(state.playing and "pause" or "play") .. "   " .. theme.icon("next") .. " [n]"
 	if text_width < 34 then controls = theme.icon("prev") .. "   [Space] " .. theme.icon(state.playing and "pause" or "play") .. "   " .. theme.icon("next") end
 	local volume = state.muted and "MUTED" or "VOL " .. math.floor(state.volume or 100) .. "%"
@@ -99,14 +101,21 @@ function M.render(state, width, opts)
 		if start then span(1, "YtPlayerArtist", start - 1, start - 1 + #label) end
 	end
 	for row = 1, row_count do
-		local art_text = show_art and layout.fit(art[row] or "", art_width) .. "  " or ""
+		local image_row = cover and cover[row]
+		local art_text = show_art and layout.fit(image_row and image_row.text or art[row] or "", art_width) .. "  " or ""
 		local cell = layout.inset(art_text .. layout.fit(text[row], text_width), main_width)
 		local line = cell
 		if output_width > 0 then line = cell .. "  " .. layout.inset((output[row] or {})[1] or "", output_width) end
 		table.insert(lines, line)
 		span(#lines, "YtPlayerFrame")
 		span(#lines, groups[row], #"│ " + #art_text, #cell - #" │")
-		if show_art then span(#lines, "YtPlayerActive", #"│ ", #"│ " + #art_text) end
+		if show_art and image_row then
+			for _, mark in ipairs(image_row.marks) do
+				span(#lines, mark.group, #"│ " + mark.first, #"│ " + mark.last)
+			end
+		elseif show_art then
+			span(#lines, "YtPlayerActive", #"│ ", #"│ " + #art_text)
+		end
 		if output_width > 0 then
 			span(#lines, (output[row] or {})[2] or "YtPlayerMuted", #cell + 2 + #"│ ", #line - #" │")
 		end
@@ -115,7 +124,8 @@ function M.render(state, width, opts)
 	if output_width > 0 then bottom = bottom .. "  " .. layout.rule(output_width, nil, nil, true) end
 	table.insert(lines, bottom)
 	span(#lines, "YtPlayerFrame")
-	return lines, highlights
+	local art_slot = show_art and { x = 2, y = 1, width = art_width, height = row_count } or nil
+	return lines, highlights, art_slot
 end
 
 return M
