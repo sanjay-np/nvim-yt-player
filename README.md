@@ -30,7 +30,7 @@ The player opens as a framed terminal music station: an animated record deck, a 
 - 🚀 **Save 1.5GB+ RAM**: Stop keeping memory-hungry browser tabs open just to listen to study or coding music in the background.
 - ⚡ **Zero-Freeze Asynchronous IPC**: Communicates directly with a background `mpv` process over a local UNIX domain socket. Stream extraction and playback never block your editor or drop keystrokes.
 - ⏩ **Optional SponsorBlock**: Set `sponsorblock = true` to skip sponsor segments, intros, outros, self-promos, and non-music sections so your focus remains uninterrupted (uses `curl`).
-- 📻 **Endless Autoplay Radio**: When the last track in the queue starts playing, fetches YouTube Mix recommendations for it and queues them so the music keeps going.
+- 📻 **Endless Autoplay Radio**: When the last track starts, Radio queues recommendations from YouTube Mix. If the Mix has no new videos, Radio searches by title and, when available, channel name. It prioritizes results from the same channel and skips videos already in the queue or play history.
 - 👥 **Multi-Instance Sync**: Open Neovim across multiple tmux panes or terminals. They all share one background `mpv`: an instance that finds a player already running attaches to it instead of starting a second one.
 - 🎛️ **Zero Dependencies**: Pure Lua + `mpv` + `yt-dlp` (plus `curl` for the optional SponsorBlock). No Python daemons, no Node.js processes, no Electron bloat.
 

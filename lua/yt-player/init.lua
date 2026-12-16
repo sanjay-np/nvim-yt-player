@@ -119,6 +119,10 @@ end
 
 --- Load a URL or search into mpv
 function M.load(url, item)
+	if item and M.state.is_track_title(item.title) then
+		-- Radio can finish its Mix request before mpv reports the media title.
+		M.state.current.playlist_meta[url] = item.title
+	end
 	if item and item.channel and item.channel ~= "" then
 		M.state.current.artist_map[url] = item.channel
 	end

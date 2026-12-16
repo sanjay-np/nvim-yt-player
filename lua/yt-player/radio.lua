@@ -59,6 +59,27 @@ function M.get_related_tracks(video_id, limit, callback)
 	return ytdlp.tracks(mix_url, 1, limit or 5, callback)
 end
 
+-- mpv's global title may still belong to the previous track. Only use
+-- metadata tied to this video, including the single video yt-dlp returns
+-- instead of a playlist when YouTube has no Mix.
+local function search_query(state, current, video_id, tracks, history)
+	local valid = require("yt-player.state").is_track_title
+	local title = (state.playlist_meta or {})[current.filename]
+	local channel = (state.artist_map or {})[current.filename]
+	if not valid(title) then title = current.title end
+	for _, source in ipairs({ tracks, history }) do
+		for _, item in ipairs(source) do
+			if M.extract_video_id(item.url) == video_id then
+				if not valid(title) then title = item.title end
+				if not channel or channel == "" then channel = item.channel end
+			end
+		end
+	end
+	if valid(title) and vim.trim(title) ~= "" then
+		return vim.trim(title .. " " .. (channel or "")), channel
+	end
+end
+
 --- Check playback status and trigger recommendation fetch if queue is ending
 function M.check_and_trigger()
 	local state_mod = require("yt-player.state")
@@ -117,8 +138,10 @@ function M.check_and_trigger()
 
 	M.generation = M.generation + 1
 	local generation = M.generation
-	-- Look further into the same Mix in case the first results are already known.
-	M.active_handle = M.get_related_tracks(video_id, limit + 10, function(tracks, err)
+	-- Look beyond the first results in case some are already known.
+	local count = limit + 10
+	local query, channel
+	local function on_results(tracks, err)
 		-- Cancelled (radio toggled off) or superseded by a newer fetch
 		if generation ~= M.generation then
 			return
@@ -149,14 +172,6 @@ function M.check_and_trigger()
 			return
 		end
 
-		if err or #tracks == 0 then
-			M.failed_video_ids[video_id] = os.time()
-			if err then
-				vim.notify("YT Radio: Error - " .. err, vim.log.levels.WARN)
-			end
-			return
-		end
-
 		-- Load history to deduplicate
 		local history = {}
 		local ok_hist, history_mod = pcall(require, "yt-player.history")
@@ -177,16 +192,36 @@ function M.check_and_trigger()
 			end
 		end
 
+		-- For search results, prefer the original channel. Keep YouTube's
+		-- order within each group and leave Mix ordering untouched.
+		local preferred, others = {}, {}
+		for _, track in ipairs(tracks or {}) do
+			local key = M.extract_video_id(track.url) or track.url
+			if key and key ~= "" and not existing[key] then
+				existing[key] = true
+				local same_channel = channel and channel ~= "" and track.channel == channel
+				table.insert(same_channel and preferred or others, track)
+			end
+		end
+		local candidates = vim.list_extend(preferred, others)
+
+		if #candidates == 0 and not query then
+			query, channel = search_query(state, current_now, video_id, tracks or {}, history)
+			if query then
+				state.radio_fetching = true
+				M.active_handle = require("yt-player.search").search(query, count, 0, on_results)
+				return
+			end
+		end
+
 		local added_count = 0
-		for _, track in ipairs(tracks) do
+		for _, track in ipairs(candidates) do
 			if added_count >= limit then
 				break
 			end
-			local key = M.extract_video_id(track.url) or track.url
 			-- "append-play" also resumes an mpv that went idle at the end of the
 			-- queue; plain "append" would queue the tracks and stay silent.
-			if key and key ~= "" and not existing[key] and mpv.send_command({ "loadfile", track.url, "append-play" }) then
-				existing[key] = true
+			if mpv.send_command({ "loadfile", track.url, "append-play" }) then
 				-- Record metadata only for tracks that actually reached mpv
 				state.playlist_meta = state.playlist_meta or {}
 				state.artist_map = state.artist_map or {}
@@ -204,8 +239,12 @@ function M.check_and_trigger()
 		else
 			-- No new unique tracks were found to add; record failure cooldown to prevent loop
 			M.failed_video_ids[video_id] = os.time()
+			if err then
+				vim.notify("YT Radio: Error - " .. err, vim.log.levels.WARN)
+			end
 		end
-	end)
+	end
+	M.active_handle = M.get_related_tracks(video_id, count, on_results)
 end
 
 return M

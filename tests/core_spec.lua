@@ -296,6 +296,15 @@ local function run()
 	do
 		local fetches = {}
 		local real_fetch = radio.get_related_tracks
+		local search = require("yt-player.search")
+		local real_search, searches = search.search, {}
+		search.search = function(query, count, offset, callback)
+			local job = { query = query, callback = callback }
+			function job:is_closing() return false end
+			function job:kill() self.killed = true end
+			table.insert(searches, job)
+			return job
+		end
 		radio.get_related_tracks = function(video_id, limit, callback)
 			table.insert(fetches, { id = video_id, limit = limit, callback = callback })
 			return nil
@@ -349,7 +358,52 @@ local function run()
 			#sent == 2 and sent[1][2] == mix[3].url and sent[2][2] == mix[5].url,
 			"Radio did not queue two distinct new recommendations: " .. vim.inspect(sent)
 		)
+		check(#searches == 0, "A usable Mix or a stale request triggered search")
+
+		-- A missing Mix can return just the playing video, even with playlist-start=2.
+		local clip = { url = "https://youtu.be/Id6oS3L-D9A", title = "The Ten Commandments", channel = "Movieclips" }
+		play("Id6oS3L-D9A")
+		sent = {}
+		radio.check_and_trigger()
+		fetches[#fetches].callback({ clip }, nil)
+		check(#searches == 1 and searches[1].query == clip.title .. " Movieclips", "Wrong fallback query")
+		check(state.current.radio_fetching and radio.active_handle == searches[1], "Lost active search job")
+		local other = { url = "https://youtu.be/ooooooooooo", channel = "Other" }
+		local next_clip = { url = "https://youtu.be/nnnnnnnnnnn", title = "Next clip", channel = "Movieclips" }
+		searches[1].callback({ clip, mix[2], other, next_clip, next_clip, mix[6] }, nil)
+		check(#sent == 2 and sent[1][2] == next_clip.url and sent[2][2] == other.url,
+			"Search ignored duplicate filtering, original channel or radio limit: " .. vim.inspect(sent))
+		check(state.current.playlist_meta[next_clip.url] == next_clip.title and not state.current.radio_fetching,
+			"Search did not finish queuing metadata")
+
+		-- The Hub knows the title even if mpv is still loading and the Mix fails.
+		yt.load(clip.url, clip)
+		state.current.playlist = { { filename = clip.url } }
+		sent = {}
+		radio.check_and_trigger()
+		fetches[#fetches].callback({}, "Mix unavailable")
+		check(#searches == 2 and searches[2].query == clip.title .. " Movieclips", "Lost Hub title during load")
+		searches[2].callback({ clip, mix[2] }, nil)
+		local before = #fetches
+		radio.check_and_trigger()
+		check(#searches == 2 and #fetches == before and not state.current.radio_fetching,
+			"Empty fallback did not respect cooldown")
+
+		play("fffffffffff")
+		state.current.playlist[1].title = "Title only"
+		radio.check_and_trigger()
+		fetches[#fetches].callback({}, nil)
+		check(#searches == 3 and searches[3].query == "Title only", "Empty Mix did not use the playlist title")
+		play("ggggggggggg")
+		searches[3].callback(related, nil)
+		check(#sent == 0 and fetches[#fetches].id == "ggggggggggg", "Stale search queued for a different video")
+		state.current.playlist[1].title = "Another title"
+		fetches[#fetches].callback({ mix[2] }, nil)
+		check(#searches == 4, "History-only Mix did not trigger search")
 		vim.cmd("YT radio off")
+		searches[4].callback(related, nil)
+		check(searches[4].killed and #sent == 0 and not state.current.radio_fetching, "Search survived radio off")
+		search.search = real_search
 		yt.config.radio.limit = old_limit
 		radio.get_related_tracks = real_fetch
 	end
