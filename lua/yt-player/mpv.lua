@@ -17,6 +17,7 @@ M.shutting_down = false
 
 -- IPC buffer (mpv sends JSON strings separated by newlines)
 local ipc_buffer = ""
+local ipc_generation = 0
 local IPC_BUFFER_MAX = 1024 * 1024 -- 1MB limit to prevent unbounded growth
 
 -- Pending commands to send once IPC is connected
@@ -28,6 +29,17 @@ M.request_map = {}
 
 -- mpv's pause setting persists across tracks, even while the UI shows loading or EOF.
 local last_pause = nil
+local idle = false
+local entry_id, pending_seek, pending_title
+
+--- Seek once on file-loaded, never on a later replay of the same queue entry.
+function M.load_with_seek(filename, mode, position)
+	request_id_counter = request_id_counter + 1
+	pending_seek = { request_id = request_id_counter, filename = filename, position = position }
+	if not M.send_command({ "loadfile", filename, mode }, request_id_counter) then
+		pending_seek = nil
+	end
+end
 
 local function read_registry()
 	local data, _ = yt_utils.read_json_file(M.client_registry_path, {})
@@ -307,7 +319,7 @@ function M.start(url)
 		on_exit = function(job_id, code)
 			-- A job abandoned after a failed IPC connect can exit after a newer
 			-- player has started; it must not tear down the newer one's state.
-			if M.mpv_job_id ~= nil and M.mpv_job_id ~= job_id then
+			if M.mpv_job_id ~= job_id then
 				return
 			end
 			M.mpv_job_id = nil
@@ -351,14 +363,16 @@ function M._connect_ipc_with_retry(attempt)
 
 	local max_attempts = 10
 	local delay = 300 -- ms between retries
+	local generation = ipc_generation
 
 	vim.defer_fn(function()
-		if M.shutting_down or not M.is_running() then
+		if generation ~= ipc_generation or M.shutting_down or not M.is_running() then
 			return
 		end
 
 		M.ipc_pipe = uv.new_pipe(false)
 		M.ipc_pipe:connect(M.ipc_socket_path, function(err)
+			if generation ~= ipc_generation then return end
 			if err then
 				-- Clean up failed pipe
 				pcall(function()
@@ -370,11 +384,12 @@ function M._connect_ipc_with_retry(attempt)
 
 				if attempt < max_attempts then
 					vim.schedule(function()
+						if generation ~= ipc_generation then return end
 						M._connect_ipc_with_retry(attempt + 1)
 					end)
 				else
 					vim.schedule(function()
-						if M.shutting_down then
+						if generation ~= ipc_generation or M.shutting_down then
 							return
 						end
 						local owned = M.mpv_job_id ~= nil
@@ -399,13 +414,14 @@ function M._connect_ipc_with_retry(attempt)
 			M.ipc_connected = true
 
 			vim.schedule(function()
-				if M.shutting_down then
+				if generation ~= ipc_generation or M.shutting_down then
 					return
 				end
 				state_mod.set_connected(true)
 				vim.notify("YT Control: Connected to mpv", vim.log.levels.INFO)
 
 				-- Enable property observers
+				M.send_command({ "observe_property", 14, "idle-active" })
 				M.send_command({ "observe_property", 1, "time-pos" })
 				M.send_command({ "observe_property", 2, "pause" })
 				M.send_command({ "observe_property", 3, "duration" })
@@ -427,13 +443,14 @@ function M._connect_ipc_with_retry(attempt)
 					M.send_command({ "get_property", prop_name }, request_id_counter)
 				end
 
+				fetch_prop("idle-active")
+				fetch_prop("playlist")
+				fetch_prop("playlist-pos")
 				fetch_prop("pause")
 				fetch_prop("media-title")
 				fetch_prop("duration")
 				fetch_prop("volume")
 				fetch_prop("speed")
-				fetch_prop("playlist")
-				fetch_prop("playlist-pos")
 				fetch_prop("loop-file")
 				fetch_prop("loop-playlist")
 				fetch_prop("metadata")
@@ -443,13 +460,14 @@ function M._connect_ipc_with_retry(attempt)
 			end)
 
 			M.ipc_pipe:read_start(function(read_err, data)
-				if M.shutting_down then
+				if generation ~= ipc_generation or M.shutting_down then
 					return
 				end
 				if read_err or not data then
 					-- Read error or EOF: mpv went away. An external client has no
 					-- job on_exit to report this, so mark the state disconnected here.
 					vim.schedule(function()
+						if generation ~= ipc_generation then return end
 						M._cleanup_ipc()
 						state_mod.set_connected(false)
 					end)
@@ -503,12 +521,10 @@ function M._process_ipc_buffer()
 	end
 
 	if #lines_batch > 0 then
+		local generation = ipc_generation
 		vim.schedule(function()
-			if M.shutting_down then
-				return
-			end
 			for _, line in ipairs(lines_batch) do
-				if M.shutting_down then
+				if generation ~= ipc_generation or M.shutting_down then
 					return
 				end
 				M._handle_ipc_message(line)
@@ -539,7 +555,7 @@ function M._handle_ipc_message(line)
 	end
 
 	local ok, msg = pcall(vim.json.decode, line)
-	if not ok then
+	if not ok or type(msg) ~= "table" then
 		return
 	end
 
@@ -549,6 +565,13 @@ function M._handle_ipc_message(line)
 	if msg.event == "property-change" then
 		prop_name = msg.name
 		prop_data = msg.data
+	elseif pending_seek and msg.request_id == pending_seek.request_id then
+		if msg.error ~= "success" then
+			pending_seek = nil
+		elseif type(msg.data) == "table" then
+			pending_seek.id = msg.data.playlist_entry_id
+		end
+		return
 	elseif msg.request_id then
 		prop_name = M.request_map[msg.request_id]
 		M.request_map[msg.request_id] = nil
@@ -557,18 +580,28 @@ function M._handle_ipc_message(line)
 		end
 	end
 
+	if prop_data == vim.NIL then prop_data = nil end
 	if prop_name then
+		if prop_name == "idle-active" then
+			idle = prop_data == true
+			if idle then state_mod.set_idle() end
+			return
+		end
 		-- Special case: "pause" is inverted to "playing"
 		if prop_name == "pause" then
 			if type(prop_data) == "boolean" then
 				last_pause = prop_data
-				state_mod.update({ playing = not prop_data })
+				state_mod.update({ playing = not idle and not prop_data })
 			end
 			return
 		end
 
 		if prop_name == "media-title" then
-			M._on_media_title(prop_data)
+			if pending_title then
+				pending_title = prop_data or ""
+			elseif not idle then
+				M._on_media_title(prop_data)
+			end
 			return
 		end
 
@@ -594,22 +627,45 @@ function M._handle_ipc_message(line)
 			end
 		end
 
-		-- Extract artist from mpv metadata if available (fallback)
-		if prop_name == "metadata" and type(prop_data) == "table" then
-			local meta_artist = prop_data.artist or prop_data.Artist or ""
-			if meta_artist ~= "" then
-				state_mod.update({ artist = meta_artist })
+		if prop_name == "metadata" then
+			local tags = type(prop_data) == "table" and prop_data or {}
+			local artist = tags.artist or tags.Artist or tags.ARTIST
+			state_mod.update({ artist = artist, album = tags.album or tags.Album or tags.ALBUM or "" })
+		end
+	elseif msg.event == "start-file" then
+		idle = false
+		entry_id = msg.playlist_entry_id
+		-- media-title can arrive before the playlist changes, or for a skipped file.
+		pending_title = ""
+	elseif msg.event == "file-loaded" then
+		idle = false
+		if pending_title and pending_title ~= "" then M._on_media_title(pending_title) end
+		pending_title = nil
+		if pending_seek then
+			local current = state_mod.get_current()
+			local item = current.playlist[current.playlist_pos + 1]
+			-- Older mpv versions do not return an entry ID from loadfile.
+			if (pending_seek.id and pending_seek.id == entry_id)
+				or (not pending_seek.id and item and item.filename == pending_seek.filename) then
+				M.send_command({ "seek", pending_seek.position, "absolute" })
+				pending_seek = nil
 			end
 		end
-	elseif msg.event == "file-loaded" then
 		-- An unchanged pause setting won't trigger another property-change.
 		if last_pause ~= nil then
 			state_mod.update({ playing = not last_pause })
 		end
 	elseif msg.event == "end-file" then
+		if pending_seek and pending_seek.id and pending_seek.id == msg.playlist_entry_id then
+			pending_seek = nil
+		end
+		entry_id, pending_title = nil, nil
 		if msg.reason ~= "stop" and msg.reason ~= "quit" then
 			state_mod.update({ playing = false, position = 0, title = "Finished" })
 		end
+	elseif msg.event == "idle" then
+		idle = true
+		state_mod.set_idle()
 	end
 end
 
@@ -631,15 +687,17 @@ function M._on_media_title(title)
 	local artist = (active_url ~= "" and (current.artist_map or {})[active_url])
 		or metadata.artist
 		or metadata.Artist
+		or metadata.ARTIST
 		or ""
 
 	state_mod.update({ title = title or "Unknown", artist = artist })
 
-	if title and title ~= "" then
+	if state_mod.is_track_title(title) then
 		pcall(function()
 			require("yt-player.history").add({
 				title = title,
 				url = active_url,
+				channel = artist,
 				duration = current.duration or 0,
 			})
 		end)
@@ -678,11 +736,10 @@ function M.send_command(command_list, request_id)
 		return false
 	end
 
-	pcall(function()
-		M.ipc_pipe:write(json .. "\n")
+	local written, request = pcall(function()
+		return M.ipc_pipe:write(json .. "\n")
 	end)
-
-	return true
+	return written and request ~= nil
 end
 
 --- High-level control function: Load URL
@@ -694,15 +751,14 @@ function M.load_url(url)
 		return false
 	end
 
-	-- Track URL for history logging
-	M.current_url = url
-
+	pending_seek = nil
 	if not M.is_running() then
-		M.start(url)
-	else
-		M.send_command({ "loadfile", url, "replace" })
+		if not M.start(url) then return false end
+	elseif not M.send_command({ "loadfile", url, "replace" }) then
+		return false
 	end
 
+	M.current_url = url
 	state_mod.update({
 		title = "Loading...",
 		playing = false,
@@ -710,9 +766,15 @@ function M.load_url(url)
 		duration = 0,
 		artist = "",
 	})
+	return true
 end
 
 function M._cleanup_ipc()
+	-- Scheduled retries, reads and EOF callbacks belong to the old connection.
+	ipc_generation = ipc_generation + 1
+	if state_mod.get_current().radio_fetching then
+		require("yt-player.radio").cancel()
+	end
 	if M.ipc_pipe then
 		pcall(function()
 			M.ipc_pipe:read_stop()
@@ -726,6 +788,10 @@ function M._cleanup_ipc()
 	M.is_external_client = false
 	ipc_buffer = ""
 	last_pause = nil
+	idle = false
+	entry_id, pending_seek, pending_title = nil, nil, nil
+	M.request_map = {}
+	M.current_url = ""
 	-- Commands queued for a player that is gone must not replay into the next one
 	pending_commands = {}
 end
@@ -734,6 +800,7 @@ function M.shutdown()
 	M.shutting_down = true
 
 	local remaining = unregister_client()
+	if not M.is_running() and not M.ipc_pipe then return end
 	if #remaining == 0 then
 		-- Try sending quit directly to the pipe (bypassing send_command which blocks on shutting_down)
 		if M.ipc_connected and M.ipc_pipe and not M.ipc_pipe:is_closing() then

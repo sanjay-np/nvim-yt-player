@@ -605,8 +605,7 @@ local function setup_hub_keymaps()
 		elseif M.active_tab == 2 then
 			local _, item = get_selected_index()
 			if item and item.url then
-				require("yt-player").load(item.url)
-				require("yt-player.history").add(item)
+				if require("yt-player").load(item.url, item) == false then return end
 				local clean_t = utils.resolve_title(item)
 				vim.notify(string.format("YT Player: Playing '%s'", utils.safe_truncate(clean_t, 40)), vim.log.levels.INFO)
 				vim.defer_fn(M.refresh, 300)
@@ -619,13 +618,13 @@ local function setup_hub_keymaps()
 				require("yt-player.playlists").play_all(item)
 				vim.defer_fn(M.refresh, 350)
 			elseif M.playlist_col == 2 and item and item.url then
-				require("yt-player").load(item.url)
+				require("yt-player").load(item.url, item)
 				vim.defer_fn(M.refresh, 350)
 			end
 		elseif M.active_tab == 5 then
 			local _, hist_item = get_selected_index()
 			if hist_item and hist_item.url then
-				require("yt-player").load(hist_item.url)
+				require("yt-player").load(hist_item.url, hist_item)
 				vim.defer_fn(M.refresh, 350)
 			end
 		end
@@ -646,7 +645,7 @@ local function setup_hub_keymaps()
 		elseif M.active_tab == 2 then
 			local _, item = get_selected_index()
 			if item and item.url then
-				require("yt-player").queue(item, true)
+				if require("yt-player").queue(item, true) == false then return end
 				local clean_t = utils.resolve_title(item)
 				vim.notify(string.format("YT Player: Queued '%s'", utils.safe_truncate(clean_t, 35)), vim.log.levels.INFO)
 				vim.defer_fn(M.refresh, 200)
@@ -695,8 +694,9 @@ local function setup_hub_keymaps()
 					end
 				end)
 			elseif M.playlist_col == 2 and item and parent_pl then
-				require("yt-player.playlists").remove_something(parent_pl, item.url)
-				vim.notify("YT Player: Removed track from playlist", vim.log.levels.INFO)
+				if require("yt-player.playlists").remove_something(parent_pl, item.url) then
+					vim.notify("YT Player: Removed track from playlist", vim.log.levels.INFO)
+				end
 				vim.defer_fn(M.refresh, 150)
 			end
 		end

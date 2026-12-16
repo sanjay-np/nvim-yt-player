@@ -18,7 +18,7 @@ end
 --- Write history to disk
 ---@param data table[]
 local function save(data)
-	utils.atomic_write_json(history_path(), data)
+	return utils.atomic_write_json(history_path(), data)
 end
 
 --- Add a track to history (newest first, deduplicated by URL)
@@ -78,8 +78,11 @@ end
 
 --- Clear all history
 function M.clear()
-	save({})
-	vim.notify("YT Control: History cleared", vim.log.levels.INFO)
+	if save({}) then
+		vim.notify("YT Control: History cleared", vim.log.levels.INFO)
+	else
+		vim.notify("YT Control: Could not clear history", vim.log.levels.ERROR)
+	end
 end
 
 return M

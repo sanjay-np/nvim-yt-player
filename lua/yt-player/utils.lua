@@ -135,7 +135,9 @@ function M.atomic_write_json(filepath, data)
 	if not filepath or filepath == "" then
 		return false
 	end
-	M.ensure_dir(filepath)
+	if not pcall(M.ensure_dir, filepath) then
+		return false
+	end
 	local ok_json, json_str = pcall(vim.json.encode, data)
 	if not ok_json then
 		return false
@@ -146,24 +148,12 @@ function M.atomic_write_json(filepath, data)
 	if not f then
 		return false
 	end
-	local ok_write = pcall(function()
-		f:write(json_str)
-		f:flush()
-		f:close()
-	end)
-	if not ok_write then
-		pcall(os.remove, tmp_path)
+	-- Lua file operations can return nil and an error without throwing.
+	local written = f:write(json_str) and f:flush()
+	local closed = f:close()
+	if not written or not closed or not os.rename(tmp_path, filepath) then
+		os.remove(tmp_path)
 		return false
-	end
-
-	local ok_rename = os.rename(tmp_path, filepath)
-	if not ok_rename then
-		local uv = vim.uv or vim.loop
-		local ok_uv = pcall(uv.fs_rename, tmp_path, filepath)
-		if not ok_uv then
-			pcall(os.remove, tmp_path)
-			return false
-		end
 	end
 	return true
 end
@@ -237,6 +227,8 @@ end
 
 local title_cache = {}
 local resolving_titles = {}
+local retry_after = {}
+local active_lookups = 0
 
 ---Resolve a clean, human-readable title for a playlist item or URL
 ---Eliminates raw YouTube links by checking metadata, history, playlists, or querying yt-dlp in the background
@@ -342,43 +334,30 @@ function M.resolve_title(item, state)
 			end
 		end
 
-		-- Asynchronously fetch title using yt-dlp if not yet resolving
-		if not resolving_titles[vid_id] and vim.fn.executable("yt-dlp") == 1 then
+		-- A redraw can expose a whole page of uncached tracks. Bound concurrent
+		-- lookups and avoid respawning a failed lookup on every refresh.
+		if not resolving_titles[vid_id] and active_lookups < 3
+			and (retry_after[vid_id] or 0) <= os.time() and vim.fn.executable("yt-dlp") == 1 then
 			resolving_titles[vid_id] = true
-			local uv = vim.uv or vim.loop
-			local stdout = uv.new_pipe(false)
-			local args = { "yt-dlp", "--no-warnings", "--skip-download", "--print", "title", "https://www.youtube.com/watch?v=" .. vid_id }
-			local handle
-			handle = uv.spawn(args[1], {
-				args = vim.list_slice(args, 2),
-				stdio = { nil, stdout, nil },
-			}, function()
-				if stdout then pcall(function() stdout:read_stop(); stdout:close() end) end
-				if handle then pcall(function() handle:close() end) end
+			active_lookups = active_lookups + 1
+			local args = { "--no-warnings", "--skip-download", "--print", "title", "--", "https://www.youtube.com/watch?v=" .. vid_id }
+			local lines = {}
+			require("yt-player.ytdlp").run(args, function(line)
+				lines[#lines + 1] = line
+			end, function(err)
 				resolving_titles[vid_id] = nil
+				active_lookups = active_lookups - 1
+				local title = vim.trim(table.concat(lines, " "))
+				if err or title == "" or title:match("^https?://") then
+					retry_after[vid_id] = os.time() + 60
+					return
+				end
+				retry_after[vid_id] = nil
+				title_cache[url], title_cache[vid_id] = title, title
+				if state and state.playlist_meta then state.playlist_meta[url] = title end
+				local hub = package.loaded["yt-player.ui.hub"]
+				if hub and hub.win_id then hub.refresh() end
 			end)
-			if handle and stdout then
-				local out = ""
-				stdout:read_start(function(_, data)
-					if data then
-						out = out .. data
-						local t = vim.trim(out:gsub("[\r\n]", ""))
-						if t ~= "" and not t:match("^https?://") then
-							title_cache[url] = t
-							title_cache[vid_id] = t
-							if state and state.playlist_meta then
-								state.playlist_meta[url] = t
-							end
-							vim.schedule(function()
-								local ok_hub, hub = pcall(require, "yt-player.ui.hub")
-								if ok_hub and hub.win_id and vim.api.nvim_win_is_valid(hub.win_id) then
-									hub.refresh()
-								end
-							end)
-						end
-					end
-				end)
-			end
 		end
 
 		return "YouTube Track [" .. vid_id .. "]"

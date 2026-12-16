@@ -16,7 +16,11 @@ end
 
 --- Write playlists to disk
 local function save(data)
-	utils.atomic_write_json(get_path(), data)
+	if not utils.atomic_write_json(get_path(), data) then
+		vim.notify("YT Control: Could not save playlists", vim.log.levels.ERROR)
+		return false
+	end
+	return true
 end
 
 --- Save a track to a playlist
@@ -51,8 +55,9 @@ function M.add_track(playlist_name, track)
 		added_at = os.time(),
 	})
 
-	save(lists)
-	vim.notify("YT Control: Added to '" .. playlist_name .. "'", vim.log.levels.INFO)
+	if save(lists) then
+		vim.notify("YT Control: Added to '" .. playlist_name .. "'", vim.log.levels.INFO)
+	end
 end
 
 --- Remove a track or an entire playlist
@@ -74,14 +79,12 @@ function M.remove_something(playlist_name, track_url)
 		end
 		lists[playlist_name] = filtered
 		if found then
-			save(lists)
-			return true
+			return save(lists)
 		end
 	else
 		-- Remove the whole playlist
 		lists[playlist_name] = nil
-		save(lists)
-		return true
+		return save(lists)
 	end
 	return false
 end

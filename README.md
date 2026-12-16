@@ -348,7 +348,7 @@ require("yt-player").setup({
 
   radio = {
     enabled = true, -- autoplay radio enabled by default
-    limit = 5,      -- related tracks to fetch when queue is running low
+    limit = 5,      -- maximum new tracks to queue when the last track starts
   },
 
   youtube = {

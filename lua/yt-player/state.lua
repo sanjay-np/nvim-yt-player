@@ -39,7 +39,7 @@ local last_redraw = 0
 -- mpv reports before yt-dlp resolves the real title. None is a track change.
 local PLACEHOLDER_TITLES = { ["Loading..."] = true, ["Finished"] = true, ["Unknown"] = true }
 
-local function is_track_title(title)
+function M.is_track_title(title)
 	return type(title) == "string"
 		and title ~= ""
 		and not PLACEHOLDER_TITLES[title]
@@ -50,12 +50,13 @@ end
 
 function M.update(data)
 	-- Notify on track change
-	if is_track_title(data.title) and data.title ~= M.current.title then
+	if M.is_track_title(data.title) and data.title ~= M.current.title then
 		if M.config.notifications and M.config.notifications.notify_on_track_change then
 			require("yt-player.notify").track_change(data.title, data.artist)
 		end
 	end
 
+	local playing_changed = data.playing ~= nil and data.playing ~= M.current.playing
 	-- Shallow merge (avoids tbl_deep_extend overhead on frequent time-pos updates)
 	for k, v in pairs(data) do
 		M.current[k] = v
@@ -69,15 +70,28 @@ function M.update(data)
 	end
 
 	local now = uv.now()
-	if now - last_redraw > 200 then
+	if playing_changed or now - last_redraw > 200 then
 		last_redraw = now
 		pcall(vim.cmd, "redrawstatus!")
 	end
 end
 
+function M.set_idle()
+	local state = M.current
+	state.title, state.artist, state.album, state.metadata = nil, nil, nil, nil
+	state.playing, state.position, state.duration = false, 0, 0
+	state.playlist_pos = -1
+	pcall(vim.cmd, "redrawstatus!")
+end
+
 function M.set_connected(connected)
 	M.current.connected = connected
-	pcall(vim.cmd, "redrawstatus!")
+	if connected then
+		pcall(vim.cmd, "redrawstatus!")
+	else
+		M.current.playlist, M.current.playlist_count = {}, 0
+		M.set_idle()
+	end
 end
 
 function M.get_current()

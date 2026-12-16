@@ -51,27 +51,122 @@ local function run()
 		mpv.setup(yt.config)
 		check(connects == 1, "Re-running setup opened a second IPC connection")
 		mpv._cleanup_ipc()
+		-- The first queue request in a late-attaching client must never replace playback.
+		local send = mpv.send_command
+		local command
+		mpv.send_command = function(cmd)
+			command = cmd
+			return true
+		end
+		vim.cmd("YT queue https://youtu.be/aaaaaaaaaaa")
+		check(mpv.is_external_client and command[3] == "append-play", ":YT queue replaced shared playback")
+		mpv._cleanup_ipc()
+		yt.queue({ url = "https://youtu.be/bbbbbbbbbbb" }, true)
+		check(mpv.is_external_client and command[3] == "append-play", "queue() replaced shared playback")
+		mpv._cleanup_ipc()
+		mpv.send_command = send
+		mpv.shutdown()
+		check(vim.fn.getftype(mpv.ipc_socket_path) == "socket", "Detached shutdown removed another player's socket")
+		mpv.shutting_down = false
 		vim.fn.serverstop(server)
 		vim.fn.jobstart, mpv._connect_ipc_with_retry = real_jobstart, real_connect
 	end
 
+	-- A retry scheduled by an old player must not connect to its replacement.
+	do
+		local defer, retry = vim.defer_fn
+		vim.defer_fn = function(fn) retry = fn end
+		mpv.is_external_client = true
+		mpv._connect_ipc_with_retry(0)
+		vim.defer_fn = defer
+		mpv._cleanup_ipc()
+		mpv.is_external_client = true
+		retry()
+		check(not mpv.ipc_pipe, "Stale retry attempted a second connection")
+		mpv._cleanup_ipc()
+	end
+
+	do
+		mpv.ipc_connected = true
+		mpv.ipc_pipe = { is_closing = function() return false end, write = function() return nil, "closed" end }
+		check(not mpv.send_command({ "stop" }), "Failed IPC write reported success")
+		mpv.ipc_pipe, mpv.ipc_connected = nil, false
+	end
+
 	-- Stub the transport for everything below.
 	local sent = {}
+	local last_request
 	mpv.is_running = function()
 		return true
 	end
 	mpv.ipc_connected = true
-	mpv.send_command = function(command)
+	mpv.send_command = function(command, request)
+		if request then last_request = request end
 		table.insert(sent, command)
 		return true
 	end
 
+	local function event(msg)
+		mpv._handle_ipc_message(vim.json.encode(msg))
+	end
+
+	-- yt-dlp can exit before its last stdout and stderr reads are delivered.
+	do
+		local uv = vim.uv or vim.loop
+		local spawn, new_pipe, executable = uv.spawn, uv.new_pipe, vim.fn.executable
+		local pipes, exit = {}
+		vim.fn.executable = function() return 1 end
+		uv.new_pipe = function()
+			local pipe = {
+				read_start = function(self, read) self.read = read end,
+				close = function(self) self.closed = true end,
+			}
+			table.insert(pipes, pipe)
+			return pipe
+		end
+		uv.spawn = function(_, _, callback)
+			exit = callback
+			return { close = function() end }
+		end
+		local search = require("yt-player.search")
+		local results
+		search.search("test", 2, 0, function(items) results = items end)
+		pipes[1].read(nil, '{"url":"first"}\n{"title":"Sec')
+		exit(0)
+		vim.wait(10, function() return results ~= nil end)
+		check(results == nil and not pipes[1].closed, "Search finished before draining stdout")
+		pipes[1].read(nil, 'ond","url":"second","duration":null}')
+		pipes[1].read(nil, nil)
+		pipes[2].read(nil, nil)
+		vim.wait(100, function() return results ~= nil end)
+		check(#results == 2 and results[2].title == "Second", "Lost a split or unterminated search result")
+
+		sent, notes = {}, {}
+		search.fetch_playlist("https://www.youtube.com/playlist?list=test")
+		pipes[3].read(nil, '{"url":"first"}\n{"url":"second"}')
+		pipes[3].read(nil, nil)
+		pipes[4].read(nil, nil)
+		exit(0)
+		uv.spawn, uv.new_pipe, vim.fn.executable = spawn, new_pipe, executable
+		vim.wait(100, function() return #notes > 1 end)
+		check(#sent == 2 and sent[2][2] == "second", "Playlist import lost the last track")
+		check(pipes[3].closed and pipes[4].closed, "Import leaked a pipe")
+	end
+
 	-- mpv does not repeat the pause property when it stays the same across tracks.
 	do
-		local function event(msg)
-			mpv._handle_ipc_message(vim.json.encode(msg))
-		end
 		state.set_connected(true)
+		event({ event = "property-change", name = "idle-active", data = true })
+		event({ event = "property-change", name = "pause", data = false })
+		check(not state.current.playing and not state.current.title, "Idle mpv shows playing")
+		event({ event = "property-change", name = "idle-active", data = false })
+		event({ event = "property-change", name = "media-title", data = "Unknown" })
+		yt.status.setup({ enabled = true, format = "{album}" })
+		event({ event = "property-change", name = "metadata", data = { ALBUM = "First" } })
+		check(yt.statusline() == "First", "Album tag missing from statusline")
+		event({ event = "property-change", name = "metadata", data = { album = "Second" } })
+		check(yt.statusline() == "Second", "Statusline cached an old album")
+		yt.status.setup(yt.config.statusline)
 		event({ event = "property-change", name = "pause", data = false })
 		mpv.load_url("https://www.youtube.com/watch?v=aaaaaaaaaaa")
 		event({ event = "file-loaded" })
@@ -86,7 +181,12 @@ local function run()
 		mpv.load_url("https://www.youtube.com/watch?v=bbbbbbbbbbb")
 		event({ event = "file-loaded" })
 		check(not state.current.playing and yt.statusline():find("^⏸"), "Loading a paused track shows playing")
+		event({ event = "property-change", name = "pause", data = false })
+		event({ event = "idle" })
+		check(not state.current.playing and not state.current.title, "Stopped player still shows a track")
+		event({ event = "file-loaded" })
 		state.set_connected(false)
+		check(not state.current.playing and #state.current.playlist == 0, "Disconnected player kept stale playback")
 	end
 
 	-- :YT resume reloads the saved queue.
@@ -97,13 +197,33 @@ local function run()
 				{ filename = "https://www.youtube.com/watch?v=bbbbbbbbbbb" },
 			},
 			playlist_pos = 1,
+			position = 42,
+			volume = 35,
 		})
 		sent, notes = {}, {}
 		require("yt-player.session").restore()
 		check(
-			#sent == 2 and sent[1][3] == "replace" and sent[2][3] == "append",
+			sent[1][3] == "replace" and sent[2][3] == "append"
+				and vim.deep_equal(sent[3], { "playlist-play-index", 1 })
+				and vim.deep_equal(sent[4], { "set_property", "volume", 35 }),
 			"Session restore did not reload the saved queue: " .. vim.inspect(notes)
 		)
+		event({ request_id = last_request, error = "success", data = { playlist_entry_id = 22 } })
+		sent = {}
+		event({ event = "start-file", playlist_entry_id = 21 })
+		event({ event = "file-loaded" })
+		check(#sent == 0, "Resume sought on the wrong queue entry")
+		event({ event = "start-file", playlist_entry_id = 22 })
+		event({ event = "file-loaded" })
+		event({ event = "file-loaded" })
+		check(#sent == 1 and vim.deep_equal(sent[1], { "seek", 42, "absolute" }), "Resume did not seek exactly once")
+		require("yt-player.session").restore()
+		mpv.load_url("https://youtu.be/ccccccccccc")
+		sent = {}
+		event({ request_id = last_request, error = "success", data = { playlist_entry_id = 23 } })
+		event({ event = "start-file", playlist_entry_id = 23 })
+		event({ event = "file-loaded" })
+		check(#sent == 0, "Cancelled resume sought on a replacement track")
 	end
 
 	-- One track-change notification per track, with the artist, and none for
@@ -118,7 +238,9 @@ local function run()
 			mpv._handle_ipc_message(vim.json.encode({ event = "property-change", name = "media-title", data = data }))
 		end
 		title("watch?v=ccccccccccc")
+		check(#require("yt-player.history").get() == 0, "Placeholder title leaked into history")
 		title("Real Song")
+		check(require("yt-player.history").get()[1].channel == "Some Artist", "History lost the artist")
 		mpv._handle_ipc_message(vim.json.encode({ event = "end-file", reason = "eof" }))
 		check(
 			#notes == 1 and notes[1]:find("Real Song - Some Artist", 1, true) ~= nil,
@@ -126,6 +248,19 @@ local function run()
 		)
 		require("yt-player.notify").track_change("Solo", "")
 		check(notes[#notes] == "YT Control: ▶ Solo", "Dangling separator without an artist: " .. notes[#notes])
+	end
+
+	do
+		local directory = vim.fn.stdpath("data")
+		check(not utils.atomic_write_json(directory, {}), "Failed rename was reported as a successful save")
+		check(#vim.fn.glob(directory .. ".tmp.*", false, true) == 0, "Failed save left temporary files")
+		local write = utils.atomic_write_json
+		utils.atomic_write_json = function() return false end
+		require("yt-player.playlists").add_track("Test", { title = "Song", url = "test" })
+		check(notes[#notes]:find("Could not save playlists", 1, true), "Playlist save failure went unreported")
+		require("yt-player.history").clear()
+		check(notes[#notes]:find("Could not clear history", 1, true), "History clear failure went unreported")
+		utils.atomic_write_json = write
 	end
 
 	-- An unreadable playlists file is backed up rather than overwritten.
@@ -161,8 +296,8 @@ local function run()
 	do
 		local fetches = {}
 		local real_fetch = radio.get_related_tracks
-		radio.get_related_tracks = function(video_id, _, callback)
-			table.insert(fetches, { id = video_id, callback = callback })
+		radio.get_related_tracks = function(video_id, limit, callback)
+			table.insert(fetches, { id = video_id, limit = limit, callback = callback })
 			return nil
 		end
 		local function play(id)
@@ -194,6 +329,28 @@ local function run()
 		sent = {}
 		fetches[3].callback(related, nil)
 		check(#sent == 0, "Queued recommendations after radio was turned off")
+
+		-- A failed request for an old track must not leave the new one without radio.
+		local old_limit = yt.config.radio.limit
+		yt.config.radio.limit = 2
+		vim.cmd("YT radio on")
+		state.update({ playlist = { { filename = "https://youtu.be/eeeeeeeeeee" } }, playlist_pos = 0 })
+		fetches[4].callback({}, "failed")
+		check(#fetches == 5 and fetches[5].id == "eeeeeeeeeee", "Stale failure stalled radio on the next track")
+
+		-- Skip alternate links to the current track, history and repeats within a Mix.
+		require("yt-player.history").add({ url = "https://youtu.be/hhhhhhhhhhh" })
+		local mix = {}
+		for _, id in ipairs({ "eeeeeeeeeee", "hhhhhhhhhhh", "iiiiiiiiiii", "iiiiiiiiiii", "jjjjjjjjjjj", "kkkkkkkkkkk" }) do
+			table.insert(mix, { url = "https://www.youtube.com/watch?v=" .. id })
+		end
+		fetches[5].callback(vim.list_slice(mix, 1, fetches[5].limit), nil)
+		check(
+			#sent == 2 and sent[1][2] == mix[3].url and sent[2][2] == mix[5].url,
+			"Radio did not queue two distinct new recommendations: " .. vim.inspect(sent)
+		)
+		vim.cmd("YT radio off")
+		yt.config.radio.limit = old_limit
 		radio.get_related_tracks = real_fetch
 	end
 

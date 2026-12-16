@@ -218,12 +218,14 @@ function M._register()
 		},
 		player = {
 			impl = function()
+				require("yt-player.mpv").attach_if_running()
 				require("yt-player.player").toggle_panel()
 			end,
 			desc = "Toggle player side-panel",
 		},
 		mini = {
 			impl = function()
+				require("yt-player.mpv").attach_if_running()
 				require("yt-player.player").toggle_float()
 			end,
 			desc = "Toggle floating player window",
@@ -248,10 +250,9 @@ function M._register()
 					vim.notify("YT Control: Invalid URL", vim.log.levels.ERROR)
 					return
 				end
-				if not mpv.is_running() then
+				if not mpv.attach_if_running() then
 					yt().load(args)
-				else
-					mpv.send_command({ "loadfile", args, "append-play" })
+				elseif mpv.send_command({ "loadfile", args, "append-play" }) then
 					vim.notify("YT Control: Queued", vim.log.levels.INFO)
 				end
 			end,

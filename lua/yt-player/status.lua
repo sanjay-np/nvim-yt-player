@@ -22,11 +22,12 @@ end
 
 local function state_hash(s)
 	return string.format(
-		"%s|%s|%s|%s|%d|%d|%d|%.2f|%s",
+		"%s|%s|%s|%s|%s|%d|%d|%d|%.2f|%s",
 		tostring(s.connected),
 		tostring(s.playing),
 		s.title or "",
 		s.artist or "",
+		s.album or "",
 		math.floor(s.position or 0),
 		math.floor(s.duration or 0),
 		math.floor(s.volume or 100),
@@ -40,7 +41,7 @@ local function progress_bar(position, duration, width)
 	if not duration or duration <= 0 then
 		return string.rep("░", width)
 	end
-	local filled = math.floor(math.min((position or 0) / duration, 1) * width)
+	local filled = math.floor(math.max(0, math.min((position or 0) / duration, 1)) * width)
 	return string.rep("▓", filled) .. string.rep("░", width - filled)
 end
 

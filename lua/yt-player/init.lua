@@ -118,7 +118,10 @@ function M.command(cmd_table)
 end
 
 --- Load a URL or search into mpv
-function M.load(url)
+function M.load(url, item)
+	if item and item.channel and item.channel ~= "" then
+		M.state.current.artist_map[url] = item.channel
+	end
 	return M.mpv.load_url(url)
 end
 
@@ -138,14 +141,16 @@ function M.queue(item, silent)
 	if item.channel and item.channel ~= "" then
 		state_mod.current.artist_map[item.url] = item.channel
 	end
-	if not mpv.is_running() then
-		mpv.load_url(item.url)
-	else
-		mpv.send_command({ "loadfile", item.url, "append-play" })
-		if not silent then
-			vim.notify("YT Control: Queued → " .. (item.title or item.url), vim.log.levels.INFO)
-		end
+	if not mpv.attach_if_running() then
+		return mpv.load_url(item.url)
 	end
+	if not mpv.send_command({ "loadfile", item.url, "append-play" }) then
+		return false
+	end
+	if not silent then
+		vim.notify("YT Control: Queued → " .. (item.title or item.url), vim.log.levels.INFO)
+	end
+	return true
 end
 
 -- The statusline helpers run on every redraw, possibly before setup() (e.g.

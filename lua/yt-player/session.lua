@@ -21,7 +21,7 @@ function M.save()
 	end
 
 	local state = state_mod.get_current()
-	if not state.playlist or #state.playlist == 0 then
+	if not state.connected or not state.playlist or #state.playlist == 0 or (state.playlist_pos or 0) < 0 then
 		return
 	end
 
@@ -43,11 +43,14 @@ end
 --- Restore playback session from disk
 function M.restore()
 	local data, is_corrupt = utils.read_json_file(session_path(), {})
-	local tracks = {}
+	local tracks, selected = {}, nil
 	if not is_corrupt and type(data.playlist) == "table" then
-		for _, item in ipairs(data.playlist) do
+		for index, item in ipairs(data.playlist) do
 			if type(item) == "table" and type(item.filename) == "string" and item.filename ~= "" then
 				table.insert(tracks, item.filename)
+				if index - 1 == (data.playlist_pos or 0) then
+					selected = #tracks
+				end
 			end
 		end
 	end
@@ -59,9 +62,12 @@ function M.restore()
 	local mpv = require("yt-player.mpv")
 	local state_mod = require("yt-player.state")
 
+	if not mpv.is_running() and not mpv.start() then
+		return
+	end
 	vim.notify("YT Control: Resuming saved session...", vim.log.levels.INFO)
 
-	-- 1. Restore playlist metadata so UI is immediately accurate
+	-- Restore playlist metadata so UI is immediately accurate
 	state_mod.current.playlist_meta = state_mod.current.playlist_meta or {}
 	state_mod.current.artist_map = state_mod.current.artist_map or {}
 	if type(data.playlist_meta) == "table" then
@@ -75,37 +81,23 @@ function M.restore()
 		end
 	end
 
-	-- 2. Start mpv in idle mode if it is not already running
-	if not mpv.is_running() then
-		mpv.start(nil)
-	end
-
-	-- 3. Load tracks and configure properties sequentially
-	local function apply_session()
-		-- Load all files into mpv playlist
-		for i, filename in ipairs(tracks) do
-			local mode = (i == 1) and "replace" or "append"
+	-- IPC preserves command order even during startup. Timers can fire too early
+	-- for a stream or interrupt another track selected after :YT resume.
+	for i, filename in ipairs(tracks) do
+		local mode = i == 1 and "replace" or "append"
+		if i == selected and type(data.position) == "number" and data.position > 0 then
+			mpv.load_with_seek(filename, mode, data.position)
+		else
 			mpv.send_command({ "loadfile", filename, mode })
 		end
-
-		-- Restore playback properties after a short delay
-		vim.defer_fn(function()
-			mpv.send_command({ "set_property", "playlist-pos", data.playlist_pos or 0 })
-			mpv.send_command({ "set_property", "volume", data.volume or 100 })
-			mpv.send_command({ "set_property", "speed", data.speed or 1 })
-			mpv.send_command({ "set_property", "loop-file", data.loop_file or "no" })
-			mpv.send_command({ "set_property", "loop-playlist", data.loop_playlist or "no" })
-
-			-- Seek to position (give file parsing a slight buffer time)
-			if type(data.position) == "number" and data.position > 0 then
-				vim.defer_fn(function()
-					mpv.send_command({ "seek", data.position, "absolute" })
-				end, 1000)
-			end
-		end, 500)
 	end
-
-	apply_session()
+	if selected and selected > 1 then
+		mpv.send_command({ "playlist-play-index", selected - 1 })
+	end
+	mpv.send_command({ "set_property", "volume", data.volume or 100 })
+	mpv.send_command({ "set_property", "speed", data.speed or 1 })
+	mpv.send_command({ "set_property", "loop-file", data.loop_file or "no" })
+	mpv.send_command({ "set_property", "loop-playlist", data.loop_playlist or "no" })
 end
 
 return M
