@@ -26,6 +26,9 @@ local pending_commands = {}
 local request_id_counter = 0
 M.request_map = {}
 
+-- mpv's pause setting persists across tracks, even while the UI shows loading or EOF.
+local last_pause = nil
+
 local function read_registry()
 	local data, _ = yt_utils.read_json_file(M.client_registry_path, {})
 	return type(data) == "table" and data or {}
@@ -557,7 +560,10 @@ function M._handle_ipc_message(line)
 	if prop_name then
 		-- Special case: "pause" is inverted to "playing"
 		if prop_name == "pause" then
-			state_mod.update({ playing = not prop_data })
+			if type(prop_data) == "boolean" then
+				last_pause = prop_data
+				state_mod.update({ playing = not prop_data })
+			end
 			return
 		end
 
@@ -594,6 +600,11 @@ function M._handle_ipc_message(line)
 			if meta_artist ~= "" then
 				state_mod.update({ artist = meta_artist })
 			end
+		end
+	elseif msg.event == "file-loaded" then
+		-- An unchanged pause setting won't trigger another property-change.
+		if last_pause ~= nil then
+			state_mod.update({ playing = not last_pause })
 		end
 	elseif msg.event == "end-file" then
 		if msg.reason ~= "stop" and msg.reason ~= "quit" then
@@ -714,6 +725,7 @@ function M._cleanup_ipc()
 	M.ipc_connected = false
 	M.is_external_client = false
 	ipc_buffer = ""
+	last_pause = nil
 	-- Commands queued for a player that is gone must not replay into the next one
 	pending_commands = {}
 end

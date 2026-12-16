@@ -66,6 +66,29 @@ local function run()
 		return true
 	end
 
+	-- mpv does not repeat the pause property when it stays the same across tracks.
+	do
+		local function event(msg)
+			mpv._handle_ipc_message(vim.json.encode(msg))
+		end
+		state.set_connected(true)
+		event({ event = "property-change", name = "pause", data = false })
+		mpv.load_url("https://www.youtube.com/watch?v=aaaaaaaaaaa")
+		event({ event = "file-loaded" })
+		check(state.current.playing and yt.statusline():find("^▶"), "Replacement track still shows paused")
+
+		event({ event = "end-file", reason = "eof" })
+		check(not state.current.playing, "Finished track still shows playing")
+		event({ event = "file-loaded" })
+		check(state.current.playing, "Auto-advanced track still shows paused")
+
+		event({ event = "property-change", name = "pause", data = true })
+		mpv.load_url("https://www.youtube.com/watch?v=bbbbbbbbbbb")
+		event({ event = "file-loaded" })
+		check(not state.current.playing and yt.statusline():find("^⏸"), "Loading a paused track shows playing")
+		state.set_connected(false)
+	end
+
 	-- :YT resume reloads the saved queue.
 	do
 		utils.atomic_write_json(vim.fn.stdpath("data") .. "/yt-player-session.json", {
