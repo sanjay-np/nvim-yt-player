@@ -57,6 +57,8 @@ The player opens as a framed terminal music station: an animated record deck, a 
   - Ingest and parse entire YouTube playlists (100+ tracks) asynchronously in the background. Playback starts right away if nothing is playing.
 - **💾 Session Resume (`:YT resume`)**:
   - The queue, current track, position, volume, speed, and repeat mode are saved when Neovim exits and restored with `:YT resume`.
+- **😴 Sleep Timer (`:YT sleep 30m`)**:
+  - Pause (or stop) playback after a delay (`30`, `30m`, `1h`, `1h30m`, `90s`, or `cancel`). The countdown appears in the Hub transport bar. Set `sleep.action = "stop"` to stop instead of pause.
 - **✨ Adaptive Themes & Icons**:
   - Fully transparent background support with auto-adaptive palette matching your colorscheme. Supports both Unicode icons and Nerd Font icons (auto-detected via `vim.g.have_nerd_font` or configured explicitly).
 - **📊 Statusline & Lualine Integration**:
@@ -283,6 +285,7 @@ All commands are available under the master `:YT` command with tab completion:
 | `:YT history` | Open play history timeline inside the Hub (Tab 5) |
 | `:YT history clear` / `:YT history_clear` | Clear saved play history |
 | `:YT resume` | Restore the queue, track, position, volume, speed, and repeat mode saved when Neovim last exited |
+| `:YT sleep [duration\|cancel]` | Pause playback after a delay (`30`, `30m`, `1h`, `1h30m`, `90s`). No argument reports the time left; `cancel` clears the timer |
 
 ---
 
@@ -357,6 +360,11 @@ require("yt-player").setup({
   },
 
   sponsorblock = false, -- true: skip sponsor, intro, outro, self-promo, and non-music segments (needs curl)
+
+  sleep = {
+    -- What `:YT sleep` does when the timer fires: "pause" (default) or "stop".
+    action = "pause",
+  },
 })
 ```
 
@@ -452,6 +460,9 @@ Neovim (Lua) ── UNIX Domain Socket ──➔ mpv ──➔ yt-dlp ──➔ 
 ---
 
 ## 🔧 Troubleshooting
+
+- **Something isn't working?**  
+  Run `:checkhealth yt-player` first. It verifies Neovim, `mpv`, `yt-dlp`, `curl`, `ffmpeg`, true-color support, artwork rendering, the mpv/IPC connection, and data files.
 
 - **Tracks skip instantly with no audio?**  
   By default, `youtube.player_client = ""` leaves playback client selection to yt-dlp. If YouTube returns HTTP 403, you can try an explicit client list. Results may vary. The setting takes effect when the plugin starts a new mpv process.

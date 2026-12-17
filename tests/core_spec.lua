@@ -550,6 +550,76 @@ local function run()
 
 	check(utils.format_speed(1.25) == "1.25x" and utils.format_speed(2) == "2x", "Speed formatting drops digits")
 
+	-- Sleep timer: parses durations, fires once, and cancels cleanly.
+	do
+		local sleep = require("yt-player.sleep")
+		local parse = {
+			{ "30", 1800 },
+			{ "45m", 2700 },
+			{ "1h", 3600 },
+			{ "1h30m", 5400 },
+			{ "90s", 90 },
+			{ "1.5m", 90 },
+		}
+		for _, pair in ipairs(parse) do
+			check(sleep.parse_duration(pair[1]) == pair[2], "Wrong duration for " .. pair[1])
+		end
+		for _, bad in ipairs({ "", "0", "abc", "30x" }) do
+			check(sleep.parse_duration(bad) == nil, "Accepted invalid duration: " .. bad)
+		end
+		check(sleep.remaining() == nil and sleep.status_text() == nil, "Timer reported state before starting")
+
+		sent = {}
+		check(sleep.start(0.15), "Could not start sleep timer")
+		check(sleep.remaining() ~= nil and sleep.status_text():find("^SLEEP "), "Active timer has no status")
+		check(vim.wait(1000, function() return #sent > 0 end, 10), "Sleep timer never fired")
+		check(vim.deep_equal(sent[#sent], { "set_property", "pause", true }), "Sleep timer did not pause playback")
+		check(sleep.remaining() == nil, "Timer state survived firing")
+		local count = #sent
+		vim.wait(200, function() return false end)
+		check(#sent == count, "Sleep timer fired more than once")
+
+		-- Cancelling prevents the pending pause.
+		check(sleep.start(0.15), "Could not restart sleep timer")
+		check(sleep.cancel() == true, "Cancel reported no active timer")
+		check(sleep.cancel() == false, "Cancel reported a timer after it stopped")
+		vim.wait(300, function() return false end)
+		check(#sent == count and sleep.remaining() == nil, "Cancelled sleep timer still fired")
+
+		-- The configured action selects stop instead of pause.
+		local previous = yt.config.sleep.action
+		yt.config.sleep.action = "stop"
+		sleep.start(0.1)
+		check(vim.wait(1000, function() return #sent > count end, 10), "Stop action timer never fired")
+		check(vim.deep_equal(sent[#sent], { "stop" }), "Sleep timer did not honour sleep.action = stop")
+		yt.config.sleep.action = previous
+		sleep.stop()
+	end
+
+	-- Health check reports without throwing and names missing requirements.
+	do
+		local health = require("yt-player.health")
+		local original_executable = vim.fn.executable
+		vim.fn.executable = function(name)
+			if name == "yt-dlp" then return 0 end
+			return original_executable(name)
+		end
+		local messages = {}
+		local real_health = vim.health
+		vim.health = {
+			start = function() end,
+			ok = function(msg) messages[#messages + 1] = msg end,
+			warn = function(msg) messages[#messages + 1] = msg end,
+			error = function(msg) messages[#messages + 1] = msg end,
+		}
+		local ok_health, health_err = pcall(health.check)
+		vim.health = real_health
+		vim.fn.executable = original_executable
+		check(ok_health, "Health check threw: " .. tostring(health_err))
+		local text = table.concat(messages, "\n")
+		check(text:find("yt-dlp is not installed", 1, true) ~= nil, "Health check missed a missing requirement")
+	end
+
 	vim.fn.delete(root, "rf")
 	print(string.format("Core regression checks passed (%d assertions)", checks))
 end

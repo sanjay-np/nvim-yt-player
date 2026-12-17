@@ -23,6 +23,8 @@ function M.transport(state, width)
 	local time = utils.format_time(state.position) .. " / " .. ((state.duration or 0) > 0 and utils.format_time(state.duration) or "--:--")
 	local volume = state.muted and "MUTED" or "VOL " .. math.floor(state.volume or 100) .. "%"
 	local right = time .. "  " .. volume
+	local sleep = require("yt-player.sleep").status_text()
+	if sleep then right = sleep .. "  " .. right end
 	if width >= 100 then
 		controls = controls .. "  │  " .. utils.safe_truncate(utils.resolve_title(state.title or "Nothing playing", state), width - vim.fn.strdisplaywidth(controls .. right) - 8)
 	elseif width < 60 then
@@ -55,6 +57,8 @@ function M.render(state, width, opts)
 	if text_width < 34 then controls = theme.icon("prev") .. "   [Space] " .. theme.icon(state.playing and "pause" or "play") .. "   " .. theme.icon("next") end
 	local volume = state.muted and "MUTED" or "VOL " .. math.floor(state.volume or 100) .. "%"
 	local settings = string.format("%s  ·  %.2fx  ·  RADIO %s", volume, state.speed or 1, state.radio_enabled and "ON" or "OFF")
+	local sleep = require("yt-player.sleep").status_text()
+	if sleep then settings = settings .. "  ·  " .. sleep end
 	local text, groups = {}, {}
 	if tall then
 		local wrapped = layout.wrap(title, text_width, 2)

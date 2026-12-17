@@ -1,0 +1,224 @@
+*yt-player.txt*  YouTube music and audio player for Neovim
+
+==============================================================================
+CONTENTS                                                           *yt-player*
+
+1. Introduction ................................ |yt-player-introduction|
+2. Requirements ................................ |yt-player-requirements|
+3. Commands .................................... |yt-player-commands|
+4. Hub keymaps ................................. |yt-player-hub-keys|
+5. Player keymaps .............................. |yt-player-player-keys|
+6. Configuration ............................... |yt-player-config|
+7. Health check ................................ |yt-player-health|
+8. Statusline .................................. |yt-player-statusline|
+
+==============================================================================
+1. INTRODUCTION                                        *yt-player-introduction*
+
+nvim-yt-player streams YouTube audio inside Neovim. It drives a detached
+|mpv| process over a UNIX domain socket and uses |yt-dlp| for search,
+playlists, and recommendations. Nothing blocks the editor.
+
+Open the unified Hub with |:YT|. It has five tabs: Deck, Search, Queue,
+Playlists, and History.
+
+==============================================================================
+2. REQUIREMENTS                                        *yt-player-requirements*
+
+- Neovim 0.9+
+- mpv
+- yt-dlp
+- curl (optional: SponsorBlock and direct thumbnail downloads)
+- ffmpeg (optional: cover art rendering)
+
+Run |:checkhealth| to verify your setup. See |yt-player-health|.
+
+==============================================================================
+3. COMMANDS                                            *yt-player-commands*
+
+All commands live under |:YT| with tab completion.
+
+:YT                                  Open or toggle the Hub (Deck tab).
+:YT play [url or query]              Play a URL or search query, or resume.
+:YT pause                            Pause playback.
+:YT toggle                           Toggle play / pause.
+:YT stop                             Stop playback.
+:YT next                             Next track.
+:YT prev                             Previous track.
+:YT mute                             Toggle mute.
+:YT seek <seconds|MM:SS>             Seek to an absolute position.
+:YT seek_rel <±seconds>              Seek relative to the current position.
+:YT volume <0-100>                   Set playback volume.
+:YT vol_up                           Increase volume by 5%.
+:YT vol_down                         Decrease volume by 5%.
+:YT speed [N|up|down|+N|-N]          Set or adjust playback speed.
+:YT shuffle                          Shuffle the active queue.
+:YT repeat_toggle                    Cycle repeat: Track -> Queue -> Off.
+:YT radio [on|off|toggle]            Set or toggle autoplay radio.
+:YT player                           Toggle the docked sidebar panel.
+:YT mini                             Toggle the floating Mini HUD.
+:YT search [query]                   Open the Search tab, optionally searching.
+:YT queue <url>                      Append a URL to the active queue.
+:YT queue_edit                       Open the Queue tab.
+:YT queue_playlist <url>             Import an entire YouTube playlist.
+:YT playlists [name]                 Open Playlists, selecting |name| if given.
+:YT history                          Open the History tab.
+:YT history clear                    Clear saved play history.
+:YT history_clear                    Clear saved play history.
+:YT resume                           Restore the saved session.
+:YT sleep [duration|cancel]          Pause after a delay (see below).
+
+                                                        *:YT-sleep*
+:YT sleep accepts minutes alone or suffixed parts:
+  `:YT sleep 30`     30 minutes
+  `:YT sleep 45m`    45 minutes
+  `:YT sleep 1h`     1 hour
+  `:YT sleep 1h30m`  1 hour 30 minutes
+  `:YT sleep 90s`    90 seconds
+  `:YT sleep cancel` cancel the timer (`off` also works)
+
+With no argument, `:YT sleep` reports the time remaining. When the timer
+fires it pauses playback by default; set `sleep.action = "stop"` in
+|yt-player-config| to stop playback instead.
+
+==============================================================================
+4. HUB KEYMAPS                                            *yt-player-hub-keys*
+
+Inside the Hub window (`:YT`):
+
+`1` - `5`           Switch tab: Deck, Search, Queue, Playlists, History.
+`Tab` / `S-Tab`     Cycle tabs (or switch playlist panes).
+`j` / `k`, arrows   Move selection down / up.
+`gg` / `G`          Jump to first / last item.
+`<C-d>` / `<C-u>`   Scroll half a page down / up.
+`<CR>`              Contextual play: play track, run search, or play playlist.
+`<Space>` / `p`     Toggle play / pause.
+`n` / `b`           Next / previous track.
+`+` / `-`           Volume up / down by 5%.
+`m`                 Toggle mute.
+`>` / `<`           Speed up / down by 0.25x.
+`h` / `l`           Seek 5s (on Playlists: switch pane).
+`/` or `i`          Focus the YouTube search input.
+`a` / `A` / `<C-a>` Contextual queue (or save active queue track).
+`s`                 Save selected track to a local playlist.
+`dd`                Remove queue item / delete playlist.
+`J` / `K`           Move selected queue track down / up.
+`S`                 Shuffle the queue.
+`L`                 Load more search results.
+`N`                 Create a new playlist (Playlists tab).
+`r`                 Toggle radio (on Playlists: rename playlist).
+`R`                 Cycle repeat: Track -> Queue -> Off.
+`v`                 Cycle visualizer: wave -> bars -> dots -> none.
+`?`                 Toggle the shortcuts overlay.
+`q` / `<Esc>`       Close the Hub.
+
+==============================================================================
+5. PLAYER KEYMAPS                                      *yt-player-player-keys*
+
+Inside `:YT mini` or `:YT player`:
+
+`<Space>` / `t`     Toggle play / pause.
+`p` / `s`           Play / pause explicitly.
+`n` / `b`           Next / previous track.
+`+` / `-`           Volume up / down by 5%.
+`m`                 Toggle mute.
+`>` / `<`           Speed up / down by 0.25x.
+`l` / `h`           Seek forward / backward 5s.
+`L` / `H`           Seek forward / backward 30s.
+`0` - `9`           Seek to 0% - 90% of the track.
+`G`                 Seek to the end of the track.
+`r`                 Toggle radio.
+`R`                 Cycle repeat: Track -> Queue -> Off.
+`q` / `<Esc>`       Close the player window.
+
+==============================================================================
+6. CONFIGURATION                                          *yt-player-config*
+
+Example with the defaults:
+
+>lua
+require("yt-player").setup({
+  statusline = {
+    enabled = true,
+    format = "{icon} {title} - {artist} [{position}/{duration}]",
+    icon_playing = "▶",
+    icon_paused = "⏸",
+    truncate_title = 30,
+    progress_width = 10,
+  },
+  search = { limit = 10 },
+  notifications = {
+    enabled = true,
+    notify_on_track_change = true,
+    format = "▶ {title} - {artist}",
+    icon_playing = "▶",
+    timeout = 3000,
+  },
+  player = { queue_display_limit = 10 },
+  keymaps = {
+    enabled = false,
+    prefix = "<leader>y",
+    play = "p", pause = "s", toggle = "t",
+    next = "n", prev = "b", mute = "m",
+    volume_up = "+", volume_down = "-",
+    seek_forward = "f", seek_backward = "r",
+    speed_up = ">", speed_down = "<",
+  },
+  radio = { enabled = true, limit = 5 },
+  youtube = { player_client = "" },
+  sponsorblock = false,
+  sleep = { action = "pause" },
+  ui = {
+    nerd_fonts = "auto",
+    theme = "auto",
+    border = "rounded",
+    visualizer = "wave",
+    cover_art = true,
+    mini = { position = "top_right", width = 54 },
+  },
+})
+<
+
+`youtube.player_client` ~
+  yt-dlp playback clients passed to mpv. Empty lets yt-dlp choose. If YouTube
+  returns HTTP 403, try an explicit list such as "android,tv_simply".
+
+`sleep.action` ~
+  "pause" (default) pauses playback when the sleep timer fires; "stop" stops
+  playback.
+
+`sponsorblock` ~
+  Set to `true` to skip sponsor, intro, outro, self-promo, and non-music
+  segments (requires curl).
+
+==============================================================================
+7. HEALTH CHECK                                            *yt-player-health*
+
+Run `:checkhealth yt-player` to check Neovim, mpv, yt-dlp, curl, ffmpeg,
+termguicolors, artwork support, the running mpv / IPC connection, and data
+files.
+
+==============================================================================
+8. STATUSLINE                                          *yt-player-statusline*
+
+Use the lualine component:
+
+>lua
+require("lualine").setup({
+  sections = { lualine_x = { "yt-player" } },
+})
+<
+
+Placeholders for `statusline.format`:
+  `{icon}`      Play/pause icon
+  `{title}`     Track title (truncated per config)
+  `{artist}`    Channel / uploader
+  `{album}`     Album name, if available
+  `{position}`  Current position (e.g. 2:45)
+  `{duration}`  Track duration (e.g. 4:10)
+  `{progress}`  Progress bar
+  `{volume}`    Volume percentage
+  `{speed}`     Speed multiplier, shown only when not 1x
+  `{radio}`     Radio status icon
+
+vim:tw=78:ts=8:ft=help:norl:

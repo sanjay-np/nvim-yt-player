@@ -31,6 +31,7 @@ jobs:
           local modules = {
             "yt-player",
             "yt-player.commands",
+            "yt-player.health",
             "yt-player.history",
             "yt-player.init",
             "yt-player.keymaps",
@@ -41,6 +42,7 @@ jobs:
             "yt-player.radio",
             "yt-player.search",
             "yt-player.session",
+            "yt-player.sleep",
             "yt-player.state",
             "yt-player.status",
             "yt-player.utils",

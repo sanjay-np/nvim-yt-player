@@ -317,6 +317,38 @@ local function build_subcommands()
 			end,
 			desc = "Resume last playback session",
 		},
+		sleep = {
+			impl = function(args)
+				local sleep = require("yt-player.sleep")
+				args = vim.trim(args or ""):lower()
+				if args == "" then
+					local left = sleep.remaining()
+					if left then
+						vim.notify(
+							"YT Control: Sleep timer in " .. require("yt-player.utils").format_time(left),
+							vim.log.levels.INFO
+						)
+					else
+						vim.notify("YT Control: No sleep timer set (use `:YT sleep 30m`)", vim.log.levels.INFO)
+					end
+					return
+				end
+				if args == "cancel" or args == "off" then
+					if not sleep.cancel() then
+						vim.notify("YT Control: No sleep timer to cancel", vim.log.levels.INFO)
+					end
+					return
+				end
+				local seconds = sleep.parse_duration(args)
+				if not seconds then
+					vim.notify("YT Control: Invalid duration '" .. args .. "' (try 30, 30m, 1h, 90s)", vim.log.levels.ERROR)
+					return
+				end
+				sleep.start(seconds)
+			end,
+			desc = "Pause playback after a delay (e.g. 30m, 1h, cancel)",
+			nargs = "?",
+		},
 	}
 end
 
@@ -328,6 +360,7 @@ local suggestions = {
 	seek_rel = { "+5", "-5", "+10", "-10", "+30", "-30", "+60", "-60" },
 	seek = { "0", "30", "60", "120", "300" },
 	history = { "clear" },
+	sleep = { "5m", "10m", "15m", "30m", "1h", "cancel" },
 }
 
 function M.complete(_, cmdline, cursor)

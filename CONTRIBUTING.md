@@ -19,6 +19,8 @@ The codebase is written in pure Lua (compatible with LuaJIT in Neovim 0.9+) and 
 - **[`lua/yt-player/playlists.lua`](lua/yt-player/playlists.lua)**: Local playlists persisted to `stdpath("data")` (managed in the Hub's Playlists tab).
 - **[`lua/yt-player/history.lua`](lua/yt-player/history.lua)**: Persistent play history tracker.
 - **[`lua/yt-player/session.lua`](lua/yt-player/session.lua)**: Automatic session saving and resume engine.
+- **[`lua/yt-player/sleep.lua`](lua/yt-player/sleep.lua)**: Sleep timer that pauses or stops playback after a delay.
+- **[`lua/yt-player/health.lua`](lua/yt-player/health.lua)**: `:checkhealth yt-player` diagnostics for dependencies and playback state.
 - **[`lua/yt-player/status.lua`](lua/yt-player/status.lua)** & **[`lua/lualine/components/yt-player.lua`](lua/lualine/components/yt-player.lua)**: High-performance statusline and lualine formatters.
 - **[`lua/yt-player/utils.lua`](lua/yt-player/utils.lua)**: Shared utilities (binary-search `safe_truncate`, `ensure_dir`, time formatting).
 - **[`lua/yt-player/commands.lua`](lua/yt-player/commands.lua)**: User-facing `:YT` command router with multi-level autocompletion.
@@ -34,6 +36,7 @@ nvim --headless -u NONE -c 'set rtp+=.' -c 'lua
 local modules = {
   "yt-player",
   "yt-player.commands",
+  "yt-player.health",
   "yt-player.history",
   "yt-player.init",
   "yt-player.keymaps",
@@ -44,6 +47,7 @@ local modules = {
   "yt-player.radio",
   "yt-player.search",
   "yt-player.session",
+  "yt-player.sleep",
   "yt-player.state",
   "yt-player.status",
   "yt-player.utils",

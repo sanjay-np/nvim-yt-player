@@ -237,6 +237,23 @@ local function run()
 	check(api.nvim_buf_get_lines(hub.search_prompt_buf, 0, 1, false)[1] == "", "Search input was not cleared after close")
 	check(#hub.search_results == 0, "Search results were not cleared after close")
 
+	-- An active sleep timer is visible in the persistent transport bar.
+	do
+		local sleep = require("yt-player.sleep")
+		hub.open(1)
+		local before = table.concat(api.nvim_buf_get_lines(hub.buf_id, 0, -1, false))
+		check(before:find("SLEEP ", 1, true) == nil, "Sleep label shown without a timer")
+		sleep.start(600)
+		hub.refresh()
+		local lines = fits(hub.win_id, hub.buf_id, true)
+		local last = lines[#lines]
+		check(last:find("SLEEP 10:00", 1, true) ~= nil, "Sleep countdown missing from transport: " .. last)
+		sleep.stop()
+		hub.refresh()
+		check(table.concat(fits(hub.win_id, hub.buf_id, true)):find("SLEEP ", 1, true) == nil, "Sleep label lingered after stopping")
+		hub.close()
+	end
+
 	-- Reopening via toggle (:YT) resets to Deck tab and clears search state
 	hub.run_search("test song")
 	requests[#requests].callback({ tracks[1], tracks[2] })

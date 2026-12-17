@@ -197,6 +197,8 @@ function M.render(hub, width, height, cover)
 		local repeat_mode = state_mod.repeat_mode(state)
 		local telemetry = string.format("%s  ·  %.2fx", state.muted and "Muted" or string.format("Vol %d%%", state.volume or 100), state.speed or 1)
 		if width >= 64 then telemetry = telemetry .. "  ·  Radio " .. (state.radio_enabled and "on" or "off") .. "  ·  Repeat " .. repeat_mode end
+		local sleep = require("yt-player.sleep").status_text()
+		if sleep then telemetry = telemetry .. "  ·  " .. sleep end
 		if height >= 14 then body(telemetry, "YtPlayerMuted") end
 		if height >= 12 then divider() end
 		local queue = state.playlist or {}

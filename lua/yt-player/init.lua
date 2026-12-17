@@ -56,6 +56,11 @@ M.config = {
 
 	sponsorblock = false, -- Set to true to enable auto-skipping
 
+	sleep = {
+		-- What `:YT sleep <duration>` does when it fires: "pause" or "stop".
+		action = "pause",
+	},
+
 	ui = {
 		nerd_fonts = "auto", -- true, false, or "auto"
 		theme = "auto", -- "auto" (adapts to colorscheme)
@@ -100,6 +105,9 @@ function M.setup(opts)
 	vim.api.nvim_create_autocmd("VimLeavePre", {
 		group = vim.api.nvim_create_augroup("YTControlCleanup", { clear = true }),
 		callback = function()
+			pcall(function()
+				require("yt-player.sleep").stop()
+			end)
 			pcall(function()
 				require("yt-player.session").save()
 			end)
