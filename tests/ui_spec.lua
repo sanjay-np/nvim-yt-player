@@ -27,7 +27,7 @@ local function run()
 	history.get = function() return tracks end
 	history.add = function() end
 	playlists.prompt_save = function(item) table.insert(saved, item) end
-	yt.command = function(command) table.insert(commands, command) end
+	yt.command = function(command) table.insert(commands, command); return true end
 	require("yt-player.mpv").send_command = yt.command
 	yt.load = function(url) table.insert(loaded, url) end
 	yt.queue = function(item) table.insert(queued, item) end
@@ -58,6 +58,18 @@ local function run()
 	local function size(columns, lines)
 		vim.o.columns, vim.o.lines = columns, lines
 		api.nvim_exec_autocmds("VimResized", {})
+	end
+	local function check_repeat(buffer)
+		local function press(file, queue, expected)
+			state.loop_file, state.loop_playlist = file, queue
+			local first = #commands + 1
+			key(buffer, "R")
+			check(vim.deep_equal(vim.list_slice(commands, first), expected), "Wrong repeat transition from " .. file .. "/" .. queue)
+		end
+		press("no", "no", { { "set_property", "loop-file", "inf" } })
+		press("inf", "no", { { "set_property", "loop-file", "no" }, { "set_property", "loop-playlist", "inf" } })
+		press("no", "inf", { { "set_property", "loop-playlist", "no" } })
+		state.loop_file, state.loop_playlist = false, false
 	end
 	local function fits(win, buf, bounded)
 		local width, height = api.nvim_win_get_width(win), api.nvim_win_get_height(win)
@@ -167,7 +179,10 @@ local function run()
 	fits(hub.win_id, hub.buf_id, true)
 
 	-- Playlist management preserves existing names and follows the edited item.
-	hub.open(4)
+	local played, appended = #loaded, #queued
+	hub.open_playlists("Playlist 083 · お気に入り")
+	selection_visible(1, 83)
+	check(#loaded == played and #queued == appended, "Selecting a playlist changed playback")
 	hub.playlist_col = 1
 	hub.select(1)
 	local utils = require("yt-player.utils")
@@ -288,9 +303,11 @@ local function run()
 	check(api.nvim_win_get_config(hub.help.win).zindex > api.nvim_win_get_config(hub.search_prompt_win).zindex, "Search covers help")
 	hub.close()
 	hub.open(1)
+	check_repeat(hub.buf_id)
 	api.nvim_win_close(hub.win_id, true)
 	check(hub.win_id == nil and hub.update_timer == nil, "External window close leaked hub state")
 	player.open_float()
+	check_repeat(player.float.buf_id)
 	key(player.float.buf_id, "<Space>")
 	check(vim.deep_equal(commands[#commands], { "cycle", "pause" }), "Mini Space mapping is incorrect")
 	state.position = 239
@@ -301,6 +318,7 @@ local function run()
 	api.nvim_win_close(player.float.win_id, true)
 	check(player.float.win_id == nil and player.float.update_timer == nil, "Mini cleanup failed")
 	player.open_panel()
+	check_repeat(player.panel.buf_id)
 	fits(player.panel.win_id, player.panel.buf_id, false)
 	api.nvim_win_close(player.panel.win_id, true)
 	check(player.panel.win_id == nil and player.panel.update_timer == nil, "Sidebar cleanup failed")

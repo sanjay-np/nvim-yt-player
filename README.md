@@ -32,7 +32,7 @@ The player opens as a framed terminal music station: an animated record deck, a 
 - ⏩ **Optional SponsorBlock**: Set `sponsorblock = true` to skip sponsor segments, intros, outros, self-promos, and non-music sections so your focus remains uninterrupted (uses `curl`).
 - 📻 **Endless Autoplay Radio**: When the last track starts, Radio queues recommendations from YouTube Mix. If the Mix has no new videos, Radio searches by title and, when available, channel name. It prioritizes results from the same channel and skips videos already in the queue or play history.
 - 👥 **Multi-Instance Sync**: Open Neovim across multiple tmux panes or terminals. They all share one background `mpv`: an instance that finds a player already running attaches to it instead of starting a second one.
-- 🎛️ **Zero Dependencies**: Pure Lua + `mpv` + `yt-dlp` (plus `curl` for the optional SponsorBlock). No Python daemons, no Node.js processes, no Electron bloat.
+- 🎛️ **Playback dependencies**: The Lua plugin uses `mpv` and `yt-dlp` for playback. Optional features use `curl` and FFmpeg.
 
 ---
 
@@ -70,7 +70,7 @@ Before installing, ensure the following tools are available in your system `PATH
 - **Neovim** 0.9+
 - **mpv** (compiled with Lua support, enabled by default in most distribution packages)
 - **yt-dlp**
-- **curl** *(optional)*: only needed for SponsorBlock; preinstalled on macOS and most Linux distributions
+- **curl** *(optional)* is required for SponsorBlock and used for direct thumbnail downloads when available. Without it, the player fetches thumbnails through `yt-dlp`.
 
 ### Installing `mpv` and `yt-dlp`
 
@@ -216,7 +216,7 @@ When inside the unified Hub window, navigate and control playback with the follo
 | `L` | Load more search results (pagination) |
 | `N` | Create a new playlist (Playlists tab) |
 | `r` | Toggle autoplay radio mode (on Playlists tab: rename selected playlist) |
-| `R` | Cycle repeat mode (**File** 🔂 → **Playlist** 🔁 → **Off**) |
+| `R` | Cycle repeat mode (**Track** 🔂 → **Queue** 🔁 → **Off**) |
 | `v` | Cycle visualizer style (`wave` → `bars` → `dots` → `none`) |
 | `?` | Toggle shortcuts cheatsheet overlay |
 | `q` / `<Esc>` | Close Hub |
@@ -247,7 +247,7 @@ When either the docked side-panel (`:YT player`) or floating window (`:YT mini`)
 | `0` to `9` | **Seek** to percentage (`0%` to `90%` of track) |
 | `G` | **Seek** to 100% (ends current track) |
 | `r` | **Toggle** autoplay radio mode |
-| `R` | **Cycle** repeat mode (Track 🔂 → Playlist 🔁 → Off) |
+| `R` | Cycle repeat mode (**Track** 🔂 → **Queue** 🔁 → **Off**) |
 | `q` / `<Esc>` | **Close** player window |
 
 ---
@@ -271,7 +271,7 @@ All commands are available under the master `:YT` command with tab completion:
 | `:YT mute` | Toggle mute state |
 | `:YT speed [value]` | Set or inspect speed (e.g. `:YT speed 1.25`, `:YT speed up`, `:YT speed +0.1`) |
 | `:YT shuffle` | Shuffle active queue |
-| `:YT repeat_toggle` | Toggle playlist repeat on/off |
+| `:YT repeat_toggle` | Cycle repeat mode (Track → Queue → Off), just like `R` |
 | `:YT radio [on\|off\|toggle]` | Toggle or set autoplay radio mode (ON by default) |
 | `:YT player` | Toggle docked player sidebar panel |
 | `:YT mini` | Toggle top-right floating Mini HUD |
@@ -279,7 +279,7 @@ All commands are available under the master `:YT` command with tab completion:
 | `:YT queue <url>` | Append track URL to active queue |
 | `:YT queue_edit` | Open interactive queue editor inside the Hub (Tab 3) |
 | `:YT queue_playlist <url>` | Parse and append an entire YouTube playlist |
-| `:YT playlists` | Open local playlists manager inside the Hub (Tab 4) |
+| `:YT playlists [name]` | Open the playlist manager (Tab 4). `:YT playlists Late Night` selects **Late Night** without starting playback. |
 | `:YT history` | Open play history timeline inside the Hub (Tab 5) |
 | `:YT history clear` / `:YT history_clear` | Clear saved play history |
 | `:YT resume` | Restore the queue, track, position, volume, speed, and repeat mode saved when Neovim last exited |
@@ -352,10 +352,8 @@ require("yt-player").setup({
   },
 
   youtube = {
-    -- yt-dlp player clients used by mpv's ytdl_hook to resolve streams.
-    -- YouTube 403-blocks stream URLs resolved via default clients (ANDROID_VR/MWEB/WEB).
-    -- Verified working clients: "android,tv_simply", "android", "tv_simply", "web_music".
-    player_client = "android,tv_simply",
+    -- Leave empty to let yt-dlp choose the playback clients.
+    player_client = "",
   },
 
   sponsorblock = false, -- true: skip sponsor, intro, outro, self-promo, and non-music segments (needs curl)
@@ -456,10 +454,10 @@ Neovim (Lua) ── UNIX Domain Socket ──➔ mpv ──➔ yt-dlp ──➔ 
 ## 🔧 Troubleshooting
 
 - **Tracks skip instantly with no audio?**  
-  YouTube periodically 403-blocks direct stream URLs resolved by yt-dlp's default player clients (`ANDROID_VR`/`MWEB`/`WEB`). This plugin forces verified working clients via `youtube.player_client` (`"android,tv_simply"` by default). If streams fail, you can try alternate clients:
+  By default, `youtube.player_client = ""` leaves playback client selection to yt-dlp. If YouTube returns HTTP 403, you can try an explicit client list. Results may vary. The setting takes effect when the plugin starts a new mpv process.
   ```lua
   require("yt-player").setup({
-    youtube = { player_client = "web_music" }, -- or "android", "tv_simply"
+    youtube = { player_client = "android,tv_simply" },
   })
   ```
 

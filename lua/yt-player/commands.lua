@@ -1,12 +1,7 @@
 ---@mod yt-player.commands User commands
 local M = {}
 
-function M.setup(config)
-	M.config = config
-	M._register()
-end
-
-function M._register()
+local function build_subcommands()
 	local yt = function()
 		return require("yt-player")
 	end
@@ -35,7 +30,7 @@ function M._register()
 		return nil
 	end
 
-	local subcommands = {
+	return {
 		play = {
 			impl = function(args)
 				args = vim.trim(args or "")
@@ -203,17 +198,12 @@ function M._register()
 		},
 		repeat_toggle = {
 			impl = function()
-				local state = require("yt-player.state").get_current()
-				-- Determine current state (mpv returns "inf", "yes", false, or "no")
-				local is_on = state.loop_playlist and state.loop_playlist ~= "no" and state.loop_playlist ~= false
-				yt().command({ "cycle-values", "loop-playlist", "inf", "no" })
-				if is_on then
-					vim.notify("YT Control: 🔁 Repeat Off", vim.log.levels.INFO)
-				else
-					vim.notify("YT Control: 🔁 Repeat On", vim.log.levels.INFO)
+				local mode = yt().cycle_repeat()
+				if mode then
+					vim.notify("YT Control: 🔁 Repeat " .. mode, vim.log.levels.INFO)
 				end
 			end,
-			desc = "Toggle repeat playlist",
+			desc = "Cycle repeat mode (Track → Queue → Off)",
 			require_running = true,
 		},
 		player = {
@@ -295,10 +285,11 @@ function M._register()
 			desc = "Clear play history",
 		},
 		playlists = {
-			impl = function()
-				require("yt-player.ui.hub").open(4)
+			impl = function(args)
+				require("yt-player.ui.hub").open_playlists(args)
 			end,
-			desc = "Manage local playlists inside the Hub",
+			desc = "Browse local playlists or select one by name",
+			nargs = "?",
 		},
 		radio = {
 			impl = function(args)
@@ -327,92 +318,78 @@ function M._register()
 			desc = "Resume last playback session",
 		},
 	}
+end
 
-	vim.api.nvim_create_user_command("YT", function(opts)
-		local args_str = vim.trim(opts.args or "")
+local subcommands = build_subcommands()
+local suggestions = {
+	speed = { "up", "down", "0.5", "0.75", "1.0", "1.25", "1.5", "1.75", "2.0" },
+	radio = { "toggle", "on", "off" },
+	volume = { "0", "25", "50", "75", "100" },
+	seek_rel = { "+5", "-5", "+10", "-10", "+30", "-30", "+60", "-60" },
+	seek = { "0", "30", "60", "120", "300" },
+	history = { "clear" },
+}
 
-		-- Extract subcommand and its arguments
-		local delim = args_str:find(" ")
-		local subcmd_name = delim and args_str:sub(1, delim - 1) or args_str
-		local subcmd_args = delim and vim.trim(args_str:sub(delim + 1)) or ""
+function M.complete(_, cmdline, cursor)
+	-- ArgLead can include text to the right of the cursor.
+	local args = cmdline:sub(1, cursor):match("%f[%w]YT%s+(.*)$") or ""
+	local subcmd, lead = args:match("^(%S+)%s+(.*)$")
+	local candidates, prefix = {}, ""
+	if not subcmd then
+		lead = args
+		candidates = vim.tbl_keys(subcommands)
+	elseif subcmd == "playlists" then
+		candidates = vim.tbl_keys(require("yt-player.playlists").get_all(true))
+		-- Match the entire name, but Neovim replaces only the current word.
+		prefix = lead:match("^(.*%s)") or ""
+	else
+		candidates = suggestions[subcmd] or {}
+	end
 
-		if subcmd_name == "" then
-			require("yt-player.ui.hub").toggle()
-			return
+	local matches = {}
+	for _, item in ipairs(candidates) do
+		if type(item) == "string" and vim.startswith(item:lower(), lead:lower()) then
+			table.insert(matches, item:sub(#prefix + 1))
 		end
+	end
+	table.sort(matches)
+	return matches
+end
 
-		local subcmd = subcommands[subcmd_name]
-		if not subcmd then
-			vim.notify("YT Control: Unknown command '" .. subcmd_name .. "'", vim.log.levels.ERROR)
-			return
-		end
+function M.execute(opts)
+	local args_str = vim.trim(opts.args or "")
 
-		-- Another Neovim may have started the shared player after this one launched
-		if subcmd.require_running and not require("yt-player.mpv").attach_if_running() then
-			vim.notify("YT Control: mpv is not running. Play a track/URL first.", vim.log.levels.WARN)
-			return
-		end
+	-- Extract subcommand and its arguments
+	local delim = args_str:find(" ")
+	local subcmd_name = delim and args_str:sub(1, delim - 1) or args_str
+	local subcmd_args = delim and vim.trim(args_str:sub(delim + 1)) or ""
 
-		subcmd.impl(subcmd_args)
-	end, {
+	if subcmd_name == "" then
+		require("yt-player.ui.hub").toggle()
+		return
+	end
+
+	local subcmd = subcommands[subcmd_name]
+	if not subcmd then
+		vim.notify("YT Control: Unknown command '" .. subcmd_name .. "'", vim.log.levels.ERROR)
+		return
+	end
+
+	-- Another Neovim may have started the shared player after this one launched
+	if subcmd.require_running and not require("yt-player.mpv").attach_if_running() then
+		vim.notify("YT Control: mpv is not running. Play a track/URL first.", vim.log.levels.WARN)
+		return
+	end
+
+	subcmd.impl(subcmd_args)
+end
+
+function M.setup(config)
+	M.config = config
+	vim.api.nvim_create_user_command("YT", M.execute, {
 		desc = "YT Control Master Command",
 		nargs = "*",
-		complete = function(ArgLead, CmdLine, CursorPos)
-			local before = CmdLine:sub(1, CursorPos):gsub("^%s+", "")
-			local parts = {}
-			for part in before:gmatch("%S+") do
-				table.insert(parts, part)
-			end
-			local trailing_space = before:match("%s$") ~= nil
-			local arg_idx = #parts + (trailing_space and 1 or 0)
-
-			-- If completing the subcommand name (arg_idx <= 2)
-			if arg_idx <= 2 then
-				local matches = {}
-				for name, _ in pairs(subcommands) do
-					if vim.startswith(name:lower(), ArgLead:lower()) then
-						table.insert(matches, name)
-					end
-				end
-				table.sort(matches)
-				return matches
-			end
-
-			-- Completing secondary arguments for a subcommand
-			local subcmd_name = parts[2]
-			local candidates = {}
-
-			if subcmd_name == "speed" then
-				candidates = { "up", "down", "0.5", "0.75", "1.0", "1.25", "1.5", "1.75", "2.0" }
-			elseif subcmd_name == "radio" then
-				candidates = { "toggle", "on", "off" }
-			elseif subcmd_name == "volume" then
-				candidates = { "0", "25", "50", "75", "100" }
-			elseif subcmd_name == "seek_rel" then
-				candidates = { "+5", "-5", "+10", "-10", "+30", "-30", "+60", "-60" }
-			elseif subcmd_name == "seek" then
-				candidates = { "0", "30", "60", "120", "300" }
-			elseif subcmd_name == "history" then
-				candidates = { "clear" }
-			elseif subcmd_name == "playlists" then
-				local ok, pl_mod = pcall(require, "yt-player.playlists")
-				if ok and pl_mod.get_all then
-					local lists = pl_mod.get_all()
-					for name, _ in pairs(lists) do
-						table.insert(candidates, name)
-					end
-				end
-			end
-
-			local matches = {}
-			for _, item in ipairs(candidates) do
-				if vim.startswith(item:lower(), ArgLead:lower()) then
-					table.insert(matches, item)
-				end
-			end
-			table.sort(matches)
-			return matches
-		end,
+		complete = M.complete,
 	})
 end
 

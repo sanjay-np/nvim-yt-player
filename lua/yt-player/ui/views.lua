@@ -1,6 +1,7 @@
 ---@mod yt-player.ui.views Responsive views for the music hub
 local M = {}
 local utils = require("yt-player.utils")
+local state_mod = require("yt-player.state")
 local theme = require("yt-player.ui.theme")
 local layout = require("yt-player.ui.layout")
 local progress = require("yt-player.ui.components.progress")
@@ -23,7 +24,7 @@ local function relative_time(timestamp)
 end
 
 function M.render(hub, width, height, cover)
-	local state = require("yt-player.state").get_current()
+	local state = state_mod.get_current()
 	local active_item = (state.playlist or {})[(state.playlist_pos or 0) + 1]
 	local active_url = active_item and (active_item.filename or active_item.url)
 	local function is_current(item)
@@ -193,8 +194,7 @@ function M.render(hub, width, height, cover)
 		if height >= 24 and width >= 60 and visualizer.current_style ~= "none" then
 			body(visualizer.next_frame(visualizer.current_style, state.playing), "YtPlayerActive")
 		end
-		local repeat_mode = state.loop_file and state.loop_file ~= "no" and "Track"
-			or (state.loop_playlist and state.loop_playlist ~= "no" and "Queue" or "Off")
+		local repeat_mode = state_mod.repeat_mode(state)
 		local telemetry = string.format("%s  ·  %.2fx", state.muted and "Muted" or string.format("Vol %d%%", state.volume or 100), state.speed or 1)
 		if width >= 64 then telemetry = telemetry .. "  ·  Radio " .. (state.radio_enabled and "on" or "off") .. "  ·  Repeat " .. repeat_mode end
 		if height >= 14 then body(telemetry, "YtPlayerMuted") end

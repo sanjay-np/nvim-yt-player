@@ -23,7 +23,50 @@ local function run()
 	local yt = require("yt-player")
 	-- Statusline components (lualine) may render before setup() has run.
 	check(pcall(yt.is_connected) and pcall(yt.statusline), "Statusline helpers throw before setup()")
-	yt.setup({})
+	-- The plugin command can complete before setup, even halfway through a name.
+	do
+		local path = vim.fn.stdpath("data") .. "/yt-player-playlists.json"
+		vim.fn.writefile({ '{"Alpha":[],"Late Night":[],"Late Morning":[],"Zulu":[]}' }, path)
+		vim.cmd("runtime plugin/yt-player.lua")
+		local function check_completions()
+			local function matches(input, expected)
+				local results = vim.fn.getcompletion(input, "cmdline")
+				check(vim.deep_equal(results, expected), input .. " returned " .. vim.inspect(results))
+			end
+			matches("YT rep", { "repeat_toggle" })
+			matches("YT radio o", { "off", "on" })
+			matches("YT playlists L", { "Late Morning", "Late Night" })
+			matches("YT playlists Late N", { "Night" })
+			matches("YT playlists Late ", { "Morning", "Night" })
+			local complete = require("yt-player.commands").complete
+			check(vim.deep_equal(complete("rad on", "YT rad on", 6), { "radio" }), "Ignored completion cursor")
+		end
+		check_completions()
+		check(not vim.g.yt_control_loaded and not yt.mpv, "Completion initialized the player")
+		vim.cmd("YT playlists Late Night")
+		local hub = require("yt-player.ui.hub")
+		check(vim.g.yt_control_loaded and hub.active_tab == 4, "First :YT command did not open playlists")
+		check(hub.playlist_names[hub.selected_pl_idx] == "Late Night", "Lost multiword playlist name during setup")
+		check_completions()
+		hub.playlist_col = 2
+		vim.cmd("YT playlists Zulu")
+		check(hub.playlist_col == 1 and hub.selected_pl_idx == 4, "Named playlist did not focus the collection")
+		vim.cmd("YT playlists Missing")
+		check(hub.selected_pl_idx == 4 and notes[#notes]:find("Missing", 1, true), "Missing playlist did not warn")
+		vim.cmd("YT playlists")
+		check(hub.active_tab == 4 and hub.selected_pl_idx == 4, "Bare playlists command changed selection")
+		vim.cmd("YT playlists late Night")
+		check(hub.playlist_names[hub.selected_pl_idx] == "Late Night", "Lost case-insensitive completion prefix")
+		vim.fn.writefile({ '{"Mix":[],"mix":[]}' }, path)
+		vim.cmd("YT playlists Mix")
+		check(hub.playlist_names[hub.selected_pl_idx] == "Mix", "Exact playlist name did not take priority")
+		vim.cmd("YT playlists MIX")
+		check(notes[#notes]:find("Ambiguous", 1, true) and hub.selected_pl_idx == 1, "Ambiguous playlist was selected")
+		vim.fn.delete(path)
+		vim.cmd("YT playlists Missing")
+		check(#hub.playlist_names == 0 and notes[#notes]:find("Missing", 1, true), "Empty library did not warn")
+		hub.close()
+	end
 	local mpv = require("yt-player.mpv")
 	local state = require("yt-player.state")
 	local utils = require("yt-player.utils")
@@ -31,6 +74,24 @@ local function run()
 
 	-- Unix socket paths are length-limited, so keep this one short.
 	mpv.ipc_socket_path = string.format("/tmp/ytp-spec-%d.sock", vim.fn.getpid())
+
+	-- Inspect the mpv arguments without launching playback.
+	do
+		local start, executable, connect = vim.fn.jobstart, vim.fn.executable, mpv._connect_ipc_with_retry
+		local args
+		vim.fn.executable = function() return 1 end
+		vim.fn.jobstart = function(cmd) args = cmd; return 1 end
+		mpv._connect_ipc_with_retry = function() end
+		local prefix = "--ytdl-raw-options-append=extractor-args=youtube:player_client="
+		check(yt.config.youtube.player_client == "" and mpv.start(), "Unexpected default playback client")
+		check(not table.concat(args, " "):find("player_client", 1, true), "Default mpv launch forced a client")
+		mpv.mpv_job_id = nil
+		yt.config.youtube.player_client = "android,tv_simply"
+		check(mpv.start() and vim.tbl_contains(args, prefix .. "android,tv_simply"), "Lost configured playback clients")
+		yt.config.youtube.player_client = ""
+		mpv.mpv_job_id = nil
+		vim.fn.jobstart, vim.fn.executable, mpv._connect_ipc_with_retry = start, executable, connect
+	end
 
 	-- A second Neovim attaches to a running player instead of spawning another.
 	do
@@ -108,6 +169,28 @@ local function run()
 
 	local function event(msg)
 		mpv._handle_ipc_message(vim.json.encode(msg))
+	end
+
+	-- Apply mpv property feedback between commands, including recovery from both loops being on.
+	do
+		local function cycle(expected)
+			sent = {}
+			vim.cmd("YT repeat_toggle")
+			for _, cmd in ipairs(sent) do
+				check(cmd[1] == "set_property", "Repeat used an ambiguous toggle")
+				event({ event = "property-change", name = cmd[2], data = cmd[3] })
+				check(state.current.loop_file ~= "inf" or state.current.loop_playlist ~= "inf", "Both loops active")
+			end
+			check(state.repeat_mode() == expected and notes[#notes]:find("Repeat " .. expected, 1, true),
+				"Wrong repeat mode or notification for " .. expected)
+		end
+		state.current.loop_file, state.current.loop_playlist = false, "no"
+		cycle("Track")
+		cycle("Queue")
+		cycle("Off")
+		state.current.loop_file, state.current.loop_playlist = "inf", "inf"
+		cycle("Queue")
+		cycle("Off")
 	end
 
 	-- yt-dlp can exit before its last stdout and stderr reads are delivered.
@@ -270,6 +353,8 @@ local function run()
 		local f = assert(io.open(path, "w"))
 		f:write(original)
 		f:close()
+		vim.fn.getcompletion("YT playlists ", "cmdline")
+		check(vim.fn.filereadable(path) == 1, "Completion moved a corrupt playlist file")
 		require("yt-player.playlists").add_track("New", { title = "B", url = "u2" })
 		local backups = vim.fn.glob(path .. ".corrupt-*", false, true)
 		check(#backups == 1, "Corrupt playlists file was not backed up")
@@ -388,6 +473,29 @@ local function run()
 		radio.check_and_trigger()
 		check(#searches == 2 and #fetches == before and not state.current.radio_fetching,
 			"Empty fallback did not respect cooldown")
+
+		-- Expired failures for other tracks must not accumulate during long sessions.
+		local clock, now = os.time, os.time()
+		os.time = function() return now end
+		for i = 1, 100 do
+			play(string.format("%011d", i))
+			radio.check_and_trigger()
+			fetches[#fetches].callback({}, nil)
+		end
+		check(#fetches == before + 100, "Distinct failures blocked a new track")
+		now = now + radio.cooldown_seconds - 1
+		play("zzzzzzzzzzz")
+		radio.check_and_trigger()
+		fetches[#fetches].callback({}, nil)
+		now = now + 1
+		radio.check_and_trigger()
+		check(#fetches == before + 101 and vim.tbl_count(radio.failed_video_ids) == 1
+			and radio.failed_video_ids.zzzzzzzzzzz, "Cooldown pruning lost an active failure or retained expired IDs")
+		play("00000000001")
+		radio.check_and_trigger()
+		check(#fetches == before + 102, "Expired cooldown blocked a retry")
+		fetches[#fetches].callback({}, nil)
+		os.time = clock
 
 		play("fffffffffff")
 		state.current.playlist[1].title = "Title only"

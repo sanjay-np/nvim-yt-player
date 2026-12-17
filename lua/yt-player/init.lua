@@ -50,9 +50,7 @@ M.config = {
 	},
 
 	youtube = {
-		-- yt-dlp player clients used by mpv's ytdl_hook to resolve streams.
-		-- YouTube currently 403-blocks stream URLs resolved via its default
-		-- clients (ANDROID_VR/MWEB/WEB); "android,tv_simply" are verified working.
+		-- Leave empty to let yt-dlp choose the playback clients.
 		player_client = "",
 	},
 
@@ -115,6 +113,22 @@ end
 --- Send a raw mpv IPC command table
 function M.command(cmd_table)
 	return M.mpv.send_command(cmd_table)
+end
+
+--- Cycle repeat, disabling the previous loop before enabling the next one.
+---@return string|nil mode New mode if the commands were sent or queued
+function M.cycle_repeat()
+	local mode = require("yt-player.state").repeat_mode()
+	local function set_loop(property, value)
+		return M.command({ "set_property", property, value })
+	end
+	if mode == "Track" then
+		if set_loop("loop-file", "no") and set_loop("loop-playlist", "inf") then return "Queue" end
+	elseif mode == "Queue" then
+		if set_loop("loop-playlist", "no") then return "Off" end
+	else
+		if set_loop("loop-file", "inf") then return "Track" end
+	end
 end
 
 --- Load a URL or search into mpv

@@ -1,15 +1,14 @@
 ---@mod yt-player.ui.components.deck Framed record deck and persistent transport
 local M = {}
 local utils = require("yt-player.utils")
+local state_mod = require("yt-player.state")
 local layout = require("yt-player.ui.layout")
 local theme = require("yt-player.ui.theme")
 local progress = require("yt-player.ui.components.progress")
 local visualizer = require("yt-player.ui.components.visualizer")
 
 function M.repeat_label(state)
-	if state.loop_file and state.loop_file ~= "no" then return "TRACK" end
-	if state.loop_playlist and state.loop_playlist ~= "no" then return "QUEUE" end
-	return "OFF"
+	return state_mod.repeat_mode(state):upper()
 end
 
 local function timeline(state, width)

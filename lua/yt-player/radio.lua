@@ -122,8 +122,13 @@ function M.check_and_trigger()
 	end
 
 	local now = os.time()
-	local last_fail = M.failed_video_ids[video_id] or 0
-	if (now - last_fail) < (M.cooldown_seconds or 60) then
+	local cooldown = M.cooldown_seconds or 60
+	for id, failed_at in pairs(M.failed_video_ids) do
+		if now - failed_at >= cooldown then
+			M.failed_video_ids[id] = nil
+		end
+	end
+	if M.failed_video_ids[video_id] then
 		return
 	end
 

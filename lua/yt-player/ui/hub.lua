@@ -440,7 +440,7 @@ function M.show_help()
 		"  h/l                     Seek 5s (playlist pane: switch pane)",
 		"  +/- / m                 Adjust volume / mute",
 		"  < / >                   Adjust playback speed",
-		"  r / R / v               Toggle radio / repeat / visualizer",
+		"  r / R / v               Radio / cycle repeat / visualizer",
 		"",
 		"  SELECTION",
 		"  Enter                   Play selected track / playlist",
@@ -538,13 +538,7 @@ local function setup_hub_keymaps()
 		if M.active_tab == 1 or M.active_tab == 3 then playback({ "playlist-shuffle" })() end
 	end, o)
 	vim.keymap.set("n", "R", function()
-		local state = state_mod.get_current()
-		if state.loop_file and state.loop_file ~= "no" then
-			require("yt-player").command({ "set_property", "loop-file", "no" })
-			require("yt-player").command({ "set_property", "loop-playlist", "inf" })
-		elseif state.loop_playlist and state.loop_playlist ~= "no" then
-			require("yt-player").command({ "set_property", "loop-playlist", "no" })
-		else require("yt-player").command({ "set_property", "loop-file", "inf" }) end
+		require("yt-player").cycle_repeat()
 		vim.defer_fn(M.refresh, 150)
 	end, o)
 	vim.keymap.set("n", "s", function()
@@ -847,6 +841,35 @@ function M.open(tab_idx, search_query)
 		group = group, buffer = M.buf_id, once = true,
 		callback = function() M.close(true) end,
 	})
+end
+
+--- Open the manager and use the same sorted names as the rendered playlist pane.
+function M.open_playlists(name)
+	M.open(4)
+	if not name or name == "" then return end
+
+	-- Earlier words may differ in case after completion. Prefer an exact name.
+	local index, ambiguous
+	local lower = name:lower()
+	for i, candidate in ipairs(M.playlist_names) do
+		if candidate == name then
+			index, ambiguous = i, false
+			break
+		elseif candidate:lower() == lower then
+			ambiguous = index ~= nil
+			index = i
+		end
+	end
+	if ambiguous then
+		vim.notify("YT Control: Ambiguous playlist name '" .. name .. "'", vim.log.levels.WARN)
+		return
+	elseif not index then
+		vim.notify("YT Control: Playlist not found '" .. name .. "'", vim.log.levels.WARN)
+		return
+	end
+	M.playlist_col = 1
+	M.selected_pl_track_idx = 1
+	M.select(index)
 end
 
 local is_closing = false

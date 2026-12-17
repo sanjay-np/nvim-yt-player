@@ -280,8 +280,7 @@ function M.start(url)
 		"--input-ipc-server=" .. M.ipc_socket_path,
 	}
 
-	-- Route stream resolution through yt-dlp player clients that YouTube
-	-- does not 403-block when mpv fetches the resolved URL (see README).
+	-- Only override yt-dlp's playback clients when explicitly configured.
 	local client = M.config.youtube and M.config.youtube.player_client
 	if type(client) == "string" and client ~= "" then
 		table.insert(cmd, "--ytdl-raw-options-append=extractor-args=youtube:player_client=" .. client)

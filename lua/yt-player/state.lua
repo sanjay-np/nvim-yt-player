@@ -94,6 +94,13 @@ function M.set_connected(connected)
 	end
 end
 
+function M.repeat_mode(state)
+	state = state or M.current
+	if state.loop_file and state.loop_file ~= "no" then return "Track" end
+	if state.loop_playlist and state.loop_playlist ~= "no" then return "Queue" end
+	return "Off"
+end
+
 function M.get_current()
 	return M.current
 end

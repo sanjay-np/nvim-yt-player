@@ -11,20 +11,12 @@ if vim.fn.exists(":YT") == 0 then
 		if not vim.g.yt_control_loaded then
 			require("yt-player").setup({})
 		end
-		local args = opts.args or ""
-		if args ~= "" then
-			vim.cmd("YT " .. args)
-		else
-			require("yt-player.ui.hub").toggle()
-		end
+		require("yt-player.commands").execute(opts)
 	end, {
 		desc = "YT Control Master Command",
 		nargs = "*",
-		complete = function(ArgLead, CmdLine, CursorPos)
-			if not vim.g.yt_control_loaded then
-				require("yt-player").setup({})
-			end
-			return vim.fn.getcompletion(CmdLine, "cmdline")
+		complete = function(...)
+			return require("yt-player.commands").complete(...)
 		end,
 	})
 end

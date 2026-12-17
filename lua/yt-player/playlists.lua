@@ -9,8 +9,12 @@ local function get_path()
 end
 
 --- Read all playlists
+---@param read_only boolean|nil Skip corrupt-file recovery during command completion
 ---@return table { [playlist_name] = { {title, url, duration, added_at}, ... } }
-function M.get_all()
+function M.get_all(read_only)
+	if read_only then
+		return (utils.read_json_file(get_path(), {}))
+	end
 	return utils.read_json_store(get_path(), "playlists")
 end
 

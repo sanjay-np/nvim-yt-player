@@ -151,15 +151,7 @@ local function setup_keymaps(buf, is_float)
 	end, o)
 
 	vim.keymap.set("n", "R", function()
-		local s = state_mod.get_current()
-		if s.loop_file and s.loop_file ~= "no" and s.loop_file ~= false then
-			require("yt-player").command({ "set_property", "loop-file", "no" })
-			require("yt-player").command({ "set_property", "loop-playlist", "inf" })
-		elseif s.loop_playlist and s.loop_playlist ~= "no" and s.loop_playlist ~= false then
-			require("yt-player").command({ "set_property", "loop-playlist", "no" })
-		else
-			require("yt-player").command({ "set_property", "loop-file", "inf" })
-		end
+		require("yt-player").cycle_repeat()
 		vim.defer_fn(refresh, 150)
 	end, o)
 end
