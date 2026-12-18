@@ -41,21 +41,18 @@ local PLACEHOLDER_TITLES = { ["Loading..."] = true, ["Finished"] = true, ["Unkno
 
 function M.is_track_title(title)
 	return type(title) == "string"
-		and title ~= ""
+		and vim.trim(title) ~= ""
 		and not PLACEHOLDER_TITLES[title]
 		and not title:match("^https?://")
 		and not title:match("^ytdl://")
 		and not title:match("^watch%?v=")
+		-- Pre-load media-title for youtu.be links is the bare 11-char video ID.
+		and not (title:match("^[%w_-]+$") and #title == 11)
 end
 
 function M.update(data)
-	-- Notify on track change
-	if M.is_track_title(data.title) and data.title ~= M.current.title then
-		if M.config.notifications and M.config.notifications.notify_on_track_change then
-			require("yt-player.notify").track_change(data.title, data.artist)
-		end
-	end
-
+	-- Track-change notifications are emitted by the mpv title/metadata handler,
+	-- once both the real title and the new track's artist are known.
 	local playing_changed = data.playing ~= nil and data.playing ~= M.current.playing
 	-- Shallow merge (avoids tbl_deep_extend overhead on frequent time-pos updates)
 	for k, v in pairs(data) do

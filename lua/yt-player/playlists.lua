@@ -128,12 +128,13 @@ end
 
 --- Play all tracks from a playlist
 ---@param playlist_name string
+---@return boolean started
 function M.play_all(playlist_name)
 	local lists = M.get_all()
 	local tracks = lists[playlist_name] or {}
 	if #tracks == 0 then
 		vim.notify("YT Control: Playlist is empty", vim.log.levels.WARN)
-		return
+		return false
 	end
 
 	local yt = require("yt-player")
@@ -151,31 +152,63 @@ function M.play_all(playlist_name)
 	end
 
 	-- Start with first track
-	yt.load(tracks[1].url)
-
-	-- Append remaining tracks
-	for i = 2, #tracks do
-		mpv.send_command({ "loadfile", tracks[i].url, "append-play" })
+	if yt.load(tracks[1].url, tracks[1]) == false then
+		vim.notify(string.format("YT Control: Could not start playlist '%s'", playlist_name), vim.log.levels.ERROR)
+		return false
 	end
 
-	vim.notify(string.format("YT Control: Playing playlist '%s' (%d tracks)", playlist_name, #tracks), vim.log.levels.INFO)
+	-- Append remaining tracks
+	local queued, failed = 0, 0
+	for i = 2, #tracks do
+		if mpv.send_command({ "loadfile", tracks[i].url, "append-play" }) then
+			queued = queued + 1
+		else
+			failed = failed + 1
+		end
+	end
+
+	if failed > 0 then
+		vim.notify(
+			string.format("YT Control: Playing playlist '%s' (%d of %d tracks; %d could not be queued)", playlist_name, 1 + queued, #tracks, failed),
+			vim.log.levels.WARN
+		)
+	else
+		vim.notify(string.format("YT Control: Playing playlist '%s' (%d tracks)", playlist_name, #tracks), vim.log.levels.INFO)
+	end
+	return true
 end
 
 --- Append all tracks from a playlist to queue
 ---@param playlist_name string
+---@return boolean queued_any
 function M.queue_all(playlist_name)
 	local lists = M.get_all()
 	local tracks = lists[playlist_name] or {}
 	if #tracks == 0 then
 		vim.notify("YT Control: Playlist is empty", vim.log.levels.WARN)
-		return
+		return false
 	end
 
 	local yt = require("yt-player")
+	local queued = 0
 	for _, t in ipairs(tracks) do
-		yt.queue(t, true)
+		if yt.queue(t, true) then
+			queued = queued + 1
+		end
 	end
-	vim.notify(string.format("YT Control: Queued %d tracks from '%s'", #tracks, playlist_name), vim.log.levels.INFO)
+
+	if queued == 0 then
+		vim.notify(string.format("YT Control: Could not queue playlist '%s'", playlist_name), vim.log.levels.ERROR)
+		return false
+	elseif queued < #tracks then
+		vim.notify(
+			string.format("YT Control: Queued %d of %d tracks from '%s'", queued, #tracks, playlist_name),
+			vim.log.levels.WARN
+		)
+	else
+		vim.notify(string.format("YT Control: Queued %d tracks from '%s'", queued, playlist_name), vim.log.levels.INFO)
+	end
+	return true
 end
 
 return M

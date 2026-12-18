@@ -23,31 +23,37 @@ function M.parse_duration(input)
 	if rest == "" then
 		return nil
 	end
+	-- A bare number means minutes and must be the whole input.
+	if rest:match("^%d+%.?%d*$") then
+		if rest:sub(-1) == "." then
+			return nil
+		end
+		local minutes = tonumber(rest)
+		local seconds = minutes and minutes * 60
+		if not seconds or seconds <= 0 or seconds == math.huge then
+			return nil
+		end
+		return seconds
+	end
 	local total = 0
 	while #rest > 0 do
-		local value, unit, tail = rest:match("^(%d+%.?%d*)([smh]?)(.*)$")
-		local number = value and tonumber(value)
+		-- Every part after a bare number must carry an explicit unit.
+		local value, unit, tail = rest:match("^(%d+%.?%d*)([smh])(.*)$")
+		if not value or value:sub(-1) == "." then
+			return nil
+		end
+		local number = tonumber(value)
 		if not number then
 			return nil
 		end
-		local mult
-		if unit == "h" then
-			mult = 3600
-		elseif unit == "m" then
-			mult = 60
-		elseif unit == "s" then
-			mult = 1
-		else
-			-- A bare number means minutes and must be the only part.
-			if tail ~= "" then
-				return nil
-			end
-			mult = 60
-		end
+		local mult = unit == "h" and 3600 or (unit == "m" and 60 or 1)
 		total = total + number * mult
 		rest = tail
 	end
-	return total > 0 and total or nil
+	if total <= 0 or total == math.huge then
+		return nil
+	end
+	return total
 end
 
 --- Stop the timer without notifying (used on shutdown and before restarting).

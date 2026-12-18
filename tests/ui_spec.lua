@@ -201,6 +201,13 @@ local function run()
 	vim.ui.input = function(_, callback) callback("Z renamed playlist") end
 	key(hub.buf_id, "r")
 	check(writes == 2 and hub.playlist_names[hub.selected_pl_idx] == "Z renamed playlist", "Renamed playlist lost selection")
+	hub.playlist_col = 2
+	hub.select(1)
+	vim.ui.input = function(_, callback) callback("Renamed from track pane") end
+	key(hub.buf_id, "r")
+	check(writes == 3 and hub.playlist_names[hub.selected_pl_idx] == "Renamed from track pane", "Renaming from the track pane failed")
+	hub.playlist_col = 1
+	hub.select(1)
 	vim.ui.input, utils.atomic_write_json = original_input, original_write
 	local original_select = vim.ui.select
 	local removed = false
@@ -236,6 +243,48 @@ local function run()
 	hub.switch_tab(2)
 	check(api.nvim_buf_get_lines(hub.search_prompt_buf, 0, 1, false)[1] == "", "Search input was not cleared after close")
 	check(#hub.search_results == 0, "Search results were not cleared after close")
+
+	-- The embedded search prompt follows the configured border style.
+	do
+		local old_border = yt.config.ui.border
+		local default_border = api.nvim_win_get_config(hub.search_prompt_win).border
+		yt.config.ui.border = "double"
+		hub.close()
+		hub.open(2)
+		local double_border = api.nvim_win_get_config(hub.search_prompt_win).border
+		check(
+			not vim.deep_equal(default_border, double_border) and double_border[1] == "╔",
+			"Search prompt ignored ui.border"
+		)
+		yt.config.ui.border = old_border
+		hub.close()
+	end
+
+	-- Failed playlist and history actions report the failure.
+	do
+		local original_notify, original_load, original_queue = vim.notify, yt.load, yt.queue
+		local notices = {}
+		vim.notify = function(msg)
+			notices[#notices + 1] = msg
+		end
+		yt.load = function() return false end
+		yt.queue = function() return false end
+		hub.open(5)
+		hub.select(1)
+		key(hub.buf_id, "<CR>")
+		check(notices[#notices] and notices[#notices]:find("Could not play", 1, true), "Failed history load was silent")
+		key(hub.buf_id, "a")
+		check(notices[#notices] and notices[#notices]:find("Could not queue", 1, true), "Failed history queue was silent")
+		hub.open(4)
+		hub.playlist_col = 2
+		hub.select(1)
+		key(hub.buf_id, "<CR>")
+		check(notices[#notices] and notices[#notices]:find("Could not play", 1, true), "Failed playlist load was silent")
+		key(hub.buf_id, "a")
+		check(notices[#notices] and notices[#notices]:find("Could not queue", 1, true), "Failed playlist queue was silent")
+		vim.notify, yt.load, yt.queue = original_notify, original_load, original_queue
+		hub.close()
+	end
 
 	-- An active sleep timer is visible in the persistent transport bar.
 	do

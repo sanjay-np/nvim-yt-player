@@ -206,7 +206,7 @@ function M.ensure_search_prompt(focus)
 		width = p_w,
 		height = 1,
 		style = "minimal",
-		border = "rounded",
+		border = (require("yt-player").config.ui or {}).border or "rounded",
 		zindex = 60,
 		title = string.format(" %s Search YouTube ", theme.icon("search")),
 		title_pos = "left",
@@ -612,13 +612,19 @@ local function setup_hub_keymaps()
 				require("yt-player.playlists").play_all(item)
 				vim.defer_fn(M.refresh, 350)
 			elseif M.playlist_col == 2 and item and item.url then
-				require("yt-player").load(item.url, item)
+				if require("yt-player").load(item.url, item) == false then
+					vim.notify("YT Player: Could not play the selected track", vim.log.levels.ERROR)
+					return
+				end
 				vim.defer_fn(M.refresh, 350)
 			end
 		elseif M.active_tab == 5 then
 			local _, hist_item = get_selected_index()
 			if hist_item and hist_item.url then
-				require("yt-player").load(hist_item.url, hist_item)
+				if require("yt-player").load(hist_item.url, hist_item) == false then
+					vim.notify("YT Player: Could not play the selected track", vim.log.levels.ERROR)
+					return
+				end
 				vim.defer_fn(M.refresh, 350)
 			end
 		end
@@ -650,13 +656,19 @@ local function setup_hub_keymaps()
 				require("yt-player.playlists").queue_all(item)
 				vim.defer_fn(M.refresh, 250)
 			elseif M.playlist_col == 2 and item and item.url then
-				require("yt-player").queue(item, true)
+				if require("yt-player").queue(item, true) == false then
+					vim.notify("YT Player: Could not queue the selected track", vim.log.levels.ERROR)
+					return
+				end
 				vim.defer_fn(M.refresh, 250)
 			end
 		elseif M.active_tab == 5 then
 			local _, hist_item = get_selected_index()
 			if hist_item and hist_item.url then
-				require("yt-player").queue(hist_item, true)
+				if require("yt-player").queue(hist_item, true) == false then
+					vim.notify("YT Player: Could not queue the selected track", vim.log.levels.ERROR)
+					return
+				end
 				vim.defer_fn(M.refresh, 250)
 			end
 		end
@@ -732,10 +744,10 @@ local function setup_hub_keymaps()
 		end
 	end, o)
 
-	-- Rename playlist 'r' on Playlists tab
+	-- Rename playlist 'r' on Playlists tab (works from either pane)
 	vim.keymap.set("n", "r", function()
 		if M.active_tab == 4 then
-			local _, pl_name = get_selected_index()
+			local pl_name = M.playlist_names[M.selected_pl_idx]
 			if pl_name and type(pl_name) == "string" then
 				vim.ui.input({ prompt = "Rename playlist: ", default = pl_name }, function(input)
 					if input and vim.trim(input) ~= "" and vim.trim(input) ~= pl_name then

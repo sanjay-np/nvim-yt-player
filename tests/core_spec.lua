@@ -309,6 +309,36 @@ local function run()
 		check(#sent == 0, "Cancelled resume sought on a replacement track")
 	end
 
+	-- Older mpv replies to loadfile without a playlist entry ID; a failed or
+	-- replaced load must not seek a later file with the same name.
+	do
+		local target = "https://www.youtube.com/watch?v=ddddddddddd"
+		local other = "https://www.youtube.com/watch?v=eeeeeeeeeee"
+		sent = {}
+		mpv.load_with_seek(target, "replace", 42)
+		local req = last_request
+		event({ request_id = req, error = "success", data = {} })
+		state.current.playlist, state.current.playlist_pos = { { filename = target } }, 0
+		event({ event = "start-file" })
+		event({ event = "end-file", reason = "error" })
+		sent = {}
+		event({ event = "start-file" })
+		event({ event = "file-loaded" })
+		check(#sent == 0, "Stale seek applied after the target failed: " .. vim.inspect(sent))
+
+		mpv.load_with_seek(target, "replace", 42)
+		req = last_request
+		event({ request_id = req, error = "success", data = {} })
+		state.current.playlist, state.current.playlist_pos = { { filename = other } }, 0
+		event({ event = "start-file" })
+		event({ event = "file-loaded" })
+		sent = {}
+		state.current.playlist, state.current.playlist_pos = { { filename = target } }, 0
+		event({ event = "start-file" })
+		event({ event = "file-loaded" })
+		check(#sent == 0, "Superseded loadfile seek applied to a later replay: " .. vim.inspect(sent))
+	end
+
 	-- One track-change notification per track, with the artist, and none for
 	-- the placeholder titles shown while loading or after the track ends.
 	do
@@ -323,6 +353,8 @@ local function run()
 		title("watch?v=ccccccccccc")
 		check(#require("yt-player.history").get() == 0, "Placeholder title leaked into history")
 		title("Real Song")
+		mpv._handle_ipc_message(vim.json.encode({ event = "property-change", name = "metadata", data = {} }))
+		check(vim.wait(100, function() return #notes > 0 end, 10), "Real title never finalized after metadata")
 		check(require("yt-player.history").get()[1].channel == "Some Artist", "History lost the artist")
 		mpv._handle_ipc_message(vim.json.encode({ event = "end-file", reason = "eof" }))
 		check(
@@ -331,6 +363,159 @@ local function run()
 		)
 		require("yt-player.notify").track_change("Solo", "")
 		check(notes[#notes] == "YT Control: ▶ Solo", "Dangling separator without an artist: " .. notes[#notes])
+	end
+
+	-- A track is announced once, after its metadata, and only with its real title.
+	do
+		local history = require("yt-player.history")
+		local url = "https://youtu.be/jNQXAC9IVRw"
+		notes = {}
+		state.current.playlist, state.current.playlist_pos = {}, 0
+		state.current.artist_map, state.current.playlist_meta = {}, {}
+		mpv.load_url(url)
+		event({ event = "start-file", playlist_entry_id = 77 })
+		event({ event = "property-change", name = "media-title", data = "jNQXAC9IVRw" })
+		event({ event = "file-loaded" })
+		event({ event = "property-change", name = "duration", data = 19 })
+		event({ event = "property-change", name = "media-title", data = "Me at the zoo" })
+		event({ event = "property-change", name = "metadata", data = { uploader = "jawed" } })
+		check(vim.wait(100, function() return #notes > 0 end, 10), "Metadata did not finalize the track")
+		check(
+			#notes == 1 and notes[1]:find("Me at the zoo - jawed", 1, true) ~= nil,
+			"Real title/uploader were not coalesced into one notification: " .. vim.inspect(notes)
+		)
+		local entry = history.get()[1]
+		check(
+			entry and entry.url == url and entry.title == "Me at the zoo" and entry.channel == "jawed" and entry.duration == 19,
+			"History lost the metadata for a direct URL load: " .. vim.inspect(entry)
+		)
+		event({ event = "property-change", name = "media-title", data = "Me at the zoo" })
+		check(#notes == 1, "A repeated media-title notified twice")
+		event({ event = "end-file", reason = "eof" })
+		check(#notes == 1, "Track change fired again when the file ended")
+		vim.wait(220, function() return false end)
+		check(#notes == 1, "Deferred fallback notified after the track ended")
+	end
+
+	-- Untagged local files must not inherit the previous track's artist, and the
+	-- pre-load filename fallback must not double-notify when a real title arrives.
+	do
+		local history = require("yt-player.history")
+		local tagged = "/music/Tagged Track.mp3"
+		notes = {}
+		state.current.playlist, state.current.playlist_pos = {}, 0
+		mpv.load_url(tagged)
+		event({ event = "start-file", playlist_entry_id = 81 })
+		event({ event = "property-change", name = "media-title", data = tagged })
+		event({ event = "file-loaded" })
+		event({ event = "property-change", name = "media-title", data = "Tagged Song" })
+		event({ event = "property-change", name = "metadata", data = { artist = "Artist A" } })
+		vim.wait(220, function() return false end)
+		check(
+			#notes == 1 and notes[1]:find("Tagged Song - Artist A", 1, true) ~= nil,
+			"Tagged local file was misannounced: " .. vim.inspect(notes)
+		)
+		event({ event = "end-file", reason = "eof" })
+
+		local untagged = "/music/Untagged Track.mp3"
+		notes = {}
+		mpv.load_url(untagged)
+		event({ event = "start-file", playlist_entry_id = 82 })
+		event({ event = "property-change", name = "media-title", data = untagged })
+		event({ event = "file-loaded" })
+		-- mpv emits no metadata for the untagged file; the old tags stay in state.
+		check(vim.wait(1000, function() return #notes > 0 end, 10), "Untagged fallback never announced")
+		vim.wait(220, function() return false end)
+		check(
+			#notes == 1 and notes[1]:find("Untagged Track", 1, true) ~= nil
+				and not notes[1]:find("Artist A", 1, true),
+			"Untagged track reused the previous artist: " .. vim.inspect(notes)
+		)
+		check(state.current.artist == "", "Untagged track kept a stale artist: " .. tostring(state.current.artist))
+		local entry = history.get()[1]
+		check(entry and entry.url == untagged and entry.channel == "", "Untagged history kept the previous channel")
+		event({ event = "end-file", reason = "eof" })
+	end
+
+	-- A cold-start get_property snapshot can still contain the raw pre-load
+	-- filename and empty metadata; it must not be announced or mark metadata
+	-- as settled. Observed updates still coalesce into the real track.
+	do
+		local history = require("yt-player.history")
+		local url = "/music/snapshot.m4a"
+		notes = {}
+		state.current.playlist, state.current.playlist_pos = {}, 0
+		state.current.artist_map, state.current.playlist_meta = {}, {}
+		mpv.load_url(url)
+		mpv.request_map[90001] = "media-title"
+		mpv.request_map[90002] = "metadata"
+		mpv._handle_ipc_message(vim.json.encode({ request_id = 90001, error = "success", data = url }))
+		mpv._handle_ipc_message(vim.json.encode({ request_id = 90002, error = "success", data = {} }))
+		vim.wait(50, function() return false end)
+		check(#notes == 0, "get_property snapshot announced the raw filename: " .. vim.inspect(notes))
+		event({ event = "property-change", name = "media-title", data = url })
+		event({ event = "property-change", name = "media-title", data = "Snapshot Real" })
+		event({ event = "property-change", name = "metadata", data = { artist = "Snap Artist" } })
+		check(vim.wait(100, function() return #notes > 0 end, 10), "Observed title never finalized")
+		vim.wait(550, function() return false end)
+		check(
+			#notes == 1 and notes[1]:find("Snapshot Real - Snap Artist", 1, true) ~= nil,
+			"Raw startup title was announced: " .. vim.inspect(notes)
+		)
+		local entry = history.get()[1]
+		check(entry and entry.title == "Snapshot Real" and entry.channel == "Snap Artist", "Snapshot history was wrong")
+		event({ event = "end-file", reason = "eof" })
+	end
+
+	-- Metadata can carry the real title before media-title observes it, and a
+	-- null media-title while loading must not replace the Loading placeholder.
+	do
+		notes = {}
+		mpv.load_url("/music/late-title.m4a")
+		event({ event = "property-change", name = "media-title", data = vim.NIL })
+		check(state.current.title == "Loading...", "Null media-title clobbered the Loading placeholder")
+		event({ event = "property-change", name = "media-title", data = "/music/late-title.m4a" })
+		event({ event = "property-change", name = "metadata", data = { title = "Metadata Title", artist = "Meta Artist" } })
+		event({ event = "property-change", name = "media-title", data = "Metadata Title" })
+		check(vim.wait(100, function() return #notes > 0 end, 10), "Metadata title did not finalize")
+		vim.wait(100, function() return false end)
+		check(
+			#notes == 1 and notes[1]:find("Metadata Title - Meta Artist", 1, true) ~= nil,
+			"Metadata title was misannounced: " .. vim.inspect(notes)
+		)
+		event({ event = "end-file", reason = "eof" })
+	end
+
+	-- Exiting mpv unregisters this Neovim from the shared client registry.
+	do
+		local registry_path, socket_path = mpv.client_registry_path, mpv.ipc_socket_path
+		local running_stub, connect = mpv.is_running, mpv._connect_ipc_with_retry
+		local executable, jobstart = vim.fn.executable, vim.fn.jobstart
+		local on_exit
+		mpv.client_registry_path = root .. "/registry-test.json"
+		mpv.ipc_socket_path = root .. "/registry-test.sock"
+		mpv.mpv_job_id, mpv.is_external_client, mpv.ipc_pipe, mpv.ipc_connected = nil, false, nil, false
+		mpv.shutting_down = false
+		mpv.is_running = function() return mpv.mpv_job_id ~= nil or mpv.is_external_client end
+		mpv._connect_ipc_with_retry = function() end
+		vim.fn.executable = function() return 1 end
+		vim.fn.jobstart = function(_, opts)
+			on_exit = opts.on_exit
+			return 9001
+		end
+		check(mpv.start() == true and on_exit ~= nil, "Could not start player for registry test")
+		local clients = utils.read_json_file(mpv.client_registry_path, {})
+		check(vim.tbl_contains(clients, vim.fn.getpid()), "Running player did not register its client")
+		on_exit(9001, 0)
+		clients = utils.read_json_file(mpv.client_registry_path, {})
+		check(not vim.tbl_contains(clients, vim.fn.getpid()), "Exited mpv left its client registered")
+		check(mpv.mpv_job_id == nil and not mpv.ipc_connected, "Exited mpv stayed connected")
+		mpv.is_running, mpv._connect_ipc_with_retry = running_stub, connect
+		mpv.client_registry_path, mpv.ipc_socket_path = registry_path, socket_path
+		vim.fn.executable, vim.fn.jobstart = executable, jobstart
+		mpv._cleanup_ipc()
+		mpv.shutting_down = false
+		mpv.ipc_connected = true -- restore the stub connection used by later tests
 	end
 
 	do
@@ -361,6 +546,43 @@ local function run()
 		local b = assert(io.open(backups[1]))
 		check(b:read("*a") == original, "Backup does not hold the original data")
 		b:close()
+	end
+
+	-- Playlist play/queue reports actual failures instead of claiming success.
+	do
+		local playlists = require("yt-player.playlists")
+		local original_send = mpv.send_command
+		playlists.add_track("QA Fail Playlist", { title = "One", url = "u-one" })
+		playlists.add_track("QA Fail Playlist", { title = "Two", url = "u-two" })
+
+		notes = {}
+		mpv.send_command = function() return false end
+		check(playlists.play_all("QA Fail Playlist") == false, "Play-all reported a failed start as success")
+		check(notes[#notes] and notes[#notes]:find("Could not start playlist", 1, true), "Play-all start failure not reported")
+
+		notes = {}
+		local calls = 0
+		mpv.send_command = function(cmd)
+			calls = calls + 1
+			return calls == 1
+		end
+		check(playlists.play_all("QA Fail Playlist") == true and calls == 2, "Play-all did not report partial success")
+		check(notes[#notes] and notes[#notes]:find("1 of 2 tracks", 1, true), "Partial play-all was misreported: " .. vim.inspect(notes))
+
+		notes = {}
+		mpv.send_command = function() return false end
+		check(playlists.queue_all("QA Fail Playlist") == false, "Queue-all reported a total failure as success")
+		check(notes[#notes] and notes[#notes]:find("Could not queue playlist", 1, true), "Queue-all failure not reported")
+
+		notes = {}
+		local queue_calls = 0
+		mpv.send_command = function()
+			queue_calls = queue_calls + 1
+			return queue_calls == 1
+		end
+		check(playlists.queue_all("QA Fail Playlist") == true, "Queue-all reported partial success as failure")
+		check(notes[#notes] and notes[#notes]:find("Queued 1 of 2 tracks", 1, true), "Partial queue-all was misreported: " .. vim.inspect(notes))
+		mpv.send_command = original_send
 	end
 
 	-- An outdated cached SponsorBlock script is replaced with one that compiles.
@@ -549,6 +771,29 @@ local function run()
 	end
 
 	check(utils.format_speed(1.25) == "1.25x" and utils.format_speed(2) == "2x", "Speed formatting drops digits")
+	check(
+		not state.is_track_title("jNQXAC9IVRw")
+			and not state.is_track_title("   ")
+			and state.is_track_title("Me at the zoo"),
+		"Raw video ID/blank title treated as a track title"
+	)
+	check(not utils.safe_truncate("a\0b\nc", 20):match("%c"), "Control character survived truncation")
+	check(not utils.resolve_title({ title = "a\0b\27c", url = "u" }):match("%c"), "Control character survived title resolution")
+
+	-- Seek time parsing rejects malformed or out-of-range fields.
+	do
+		sent, notes = {}, {}
+		vim.cmd("YT seek 1:30")
+		check(#sent == 1 and vim.deep_equal(sent[1], { "seek", 90, "absolute" }), "MM:SS seek parsed wrongly")
+		vim.cmd("YT seek 1:02:03")
+		check(#sent == 2 and vim.deep_equal(sent[2], { "seek", 3723, "absolute" }), "HH:MM:SS seek parsed wrongly")
+		for _, bad in ipairs({ "1::30", ":30", "1:60", "1:2:60", "-5", "1:", "1.2.3" }) do
+			local before = #sent
+			vim.cmd("YT seek " .. bad)
+			check(#sent == before, "Accepted invalid seek time: " .. bad)
+		end
+		check(notes[#notes]:find("Invalid seconds or MM:SS", 1, true) ~= nil, "Invalid seek did not notify")
+	end
 
 	-- Sleep timer: parses durations, fires once, and cancels cleanly.
 	do
@@ -560,11 +805,12 @@ local function run()
 			{ "1h30m", 5400 },
 			{ "90s", 90 },
 			{ "1.5m", 90 },
+			{ "2h3m4s", 7384 },
 		}
 		for _, pair in ipairs(parse) do
 			check(sleep.parse_duration(pair[1]) == pair[2], "Wrong duration for " .. pair[1])
 		end
-		for _, bad in ipairs({ "", "0", "abc", "30x" }) do
+		for _, bad in ipairs({ "", "0", "abc", "30x", "1h30", "1.", "30s5", "1h 30m", "inf", "nan" }) do
 			check(sleep.parse_duration(bad) == nil, "Accepted invalid duration: " .. bad)
 		end
 		check(sleep.remaining() == nil and sleep.status_text() == nil, "Timer reported state before starting")

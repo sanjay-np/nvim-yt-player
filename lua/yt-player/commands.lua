@@ -7,24 +7,37 @@ local function build_subcommands()
 	end
 
 	local function parse_time_str(str)
-		if not str or str == "" then
+		if type(str) ~= "string" or str == "" then
 			return nil
 		end
-		local num = tonumber(str)
-		if num then
-			return num
-		end
-		local parts = {}
-		for p in string.gmatch(str, "[^:]+") do
-			local n = tonumber(p)
-			if not n then
+		-- Plain seconds (optionally fractional); reject negative/overflow values.
+		if str:match("^%d+%.?%d*$") then
+			if str:sub(-1) == "." then
 				return nil
 			end
-			table.insert(parts, n)
+			local num = tonumber(str)
+			if not num or num == math.huge then
+				return nil
+			end
+			return num
+		end
+		-- MM:SS or HH:MM:SS; every field must be present and numeric.
+		local parts = {}
+		for p in (str .. ":"):gmatch("([^:]*):") do
+			if not p:match("^%d+$") then
+				return nil
+			end
+			table.insert(parts, tonumber(p))
 		end
 		if #parts == 2 then
+			if parts[2] >= 60 then
+				return nil
+			end
 			return parts[1] * 60 + parts[2]
 		elseif #parts == 3 then
+			if parts[2] >= 60 or parts[3] >= 60 then
+				return nil
+			end
 			return parts[1] * 3600 + parts[2] * 60 + parts[3]
 		end
 		return nil

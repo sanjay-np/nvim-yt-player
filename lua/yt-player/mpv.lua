@@ -31,6 +31,10 @@ M.request_map = {}
 local last_pause = nil
 local idle = false
 local entry_id, pending_seek, pending_title
+-- A real title is recorded/notified once, after the current file's metadata
+-- (and therefore its artist) has arrived.
+local pending_track, metadata_ready, real_title_seen, track_title
+local track_seq = 0
 
 --- Seek once on file-loaded, never on a later replay of the same queue entry.
 function M.load_with_seek(filename, mode, position)
@@ -50,11 +54,42 @@ local function write_registry(data)
 	yt_utils.atomic_write_json(M.client_registry_path, data)
 end
 
+--- Serialize registry read-modify-write cycles across Neovim instances.
+--- Best-effort: a lock left behind by a crashed process is broken after two
+--- seconds, and the update still runs if the lock cannot be acquired.
+local function with_registry_lock(fn)
+	local lock_path = M.client_registry_path .. ".lock"
+	yt_utils.ensure_dir(lock_path)
+	local fd
+	for _ = 1, 25 do
+		local opened, open_err = uv.fs_open(lock_path, "wx", 384)
+		fd = opened
+		if fd then break end
+		-- Anything other than contention means locking is unavailable here.
+		if open_err and not tostring(open_err):find("EEXIST", 1, true) then break end
+		local stat = uv.fs_stat(lock_path)
+		local mtime = stat and stat.mtime
+		local seconds = type(mtime) == "table" and mtime.sec or mtime
+		if seconds and os.time() - seconds > 2 then
+			uv.fs_unlink(lock_path)
+		end
+		uv.sleep(2)
+	end
+	if not fd then
+		return fn()
+	end
+	local ok, result = pcall(fn)
+	uv.fs_close(fd)
+	uv.fs_unlink(lock_path)
+	if not ok then error(result) end
+	return result
+end
+
 local function cleanup_registry()
 	local clients = read_registry()
 	local active = {}
 	for _, pid in ipairs(clients) do
-		if uv.kill(pid, 0) == 0 then
+		if type(pid) == "number" and uv.kill(pid, 0) == 0 then
 			table.insert(active, pid)
 		end
 	end
@@ -63,32 +98,30 @@ local function cleanup_registry()
 end
 
 local function register_client()
-	local active = cleanup_registry()
-	local my_pid = vim.fn.getpid()
-	local found = false
-	for _, pid in ipairs(active) do
-		if pid == my_pid then
-			found = true
-			break
+	with_registry_lock(function()
+		local active = cleanup_registry()
+		local my_pid = vim.fn.getpid()
+		for _, pid in ipairs(active) do
+			if pid == my_pid then return end
 		end
-	end
-	if not found then
 		table.insert(active, my_pid)
 		write_registry(active)
-	end
+	end)
 end
 
 local function unregister_client()
-	local clients = read_registry()
-	local active = {}
-	local my_pid = vim.fn.getpid()
-	for _, pid in ipairs(clients) do
-		if pid ~= my_pid and uv.kill(pid, 0) == 0 then
-			table.insert(active, pid)
+	return with_registry_lock(function()
+		local clients = read_registry()
+		local active = {}
+		local my_pid = vim.fn.getpid()
+		for _, pid in ipairs(clients) do
+			if pid ~= my_pid and type(pid) == "number" and uv.kill(pid, 0) == 0 then
+				table.insert(active, pid)
+			end
 		end
-	end
-	write_registry(active)
-	return active
+		write_registry(active)
+		return active
+	end)
 end
 
 --- True when an mpv process is accepting connections on the shared socket.
@@ -323,6 +356,9 @@ function M.start(url)
 			end
 			M.mpv_job_id = nil
 			M.ipc_connected = false
+			-- The player this Neovim controlled is gone; stop advertising a live
+			-- client so the next instance can clean up its own player.
+			pcall(unregister_client)
 			M._cleanup_ipc()
 			state_mod.set_connected(false)
 			if code ~= 0 and code ~= 143 and code ~= 15 and not M.shutting_down then
@@ -397,6 +433,7 @@ function M._connect_ipc_with_retry(attempt)
 							M.mpv_job_id = nil
 							pcall(vim.fn.jobstop, id)
 						end
+						pcall(unregister_client)
 						M._cleanup_ipc()
 						state_mod.set_connected(false)
 						-- Only remove the socket of a player we started; an external
@@ -464,9 +501,11 @@ function M._connect_ipc_with_retry(attempt)
 				end
 				if read_err or not data then
 					-- Read error or EOF: mpv went away. An external client has no
-					-- job on_exit to report this, so mark the state disconnected here.
+					-- job on_exit to report this, so mark the state disconnected here
+					-- and stop counting this Neovim as a live client.
 					vim.schedule(function()
 						if generation ~= ipc_generation then return end
+						pcall(unregister_client)
 						M._cleanup_ipc()
 						state_mod.set_connected(false)
 					end)
@@ -548,6 +587,74 @@ local prop_map = {
 	["metadata"] = { key = "metadata", default = {} },
 }
 
+--- Current queue entry URL, falling back to the URL we asked mpv to load.
+local function active_url(current)
+	local url = M.current_url or ""
+	local item = current.playlist and current.playlist_pos and current.playlist[current.playlist_pos + 1]
+	if item and item.filename and item.filename ~= "" then
+		url = item.filename
+		M.current_url = url
+	end
+	return url
+end
+
+--- mpv exposes artist tags for local files and uploader/channel tags for
+--- YouTube media, so accept both spellings.
+local function metadata_artist(tags)
+	tags = type(tags) == "table" and tags or {}
+	local artist = tags.artist
+		or tags.Artist
+		or tags.ARTIST
+		or tags.album_artist
+		or tags.Album_Artist
+		or tags.ALBUM_ARTIST
+		or tags.uploader
+		or tags.Uploader
+		or tags.UPLOADER
+		or tags.channel
+		or tags.Channel
+	if type(artist) == "string" and vim.trim(artist) ~= "" then
+		return vim.trim(artist)
+	end
+end
+
+local function mapped_artist(current, url)
+	local mapped = url ~= "" and (current.artist_map or {})[url] or nil
+	if type(mapped) == "string" and vim.trim(mapped) ~= "" then
+		return vim.trim(mapped)
+	end
+end
+
+local function known_artist(current, url, allow_metadata)
+	local mapped = mapped_artist(current, url)
+	if mapped then return mapped end
+	-- mpv keeps the previous file's tags until the new file reports its own,
+	-- so stale metadata must never be attributed to a new untagged track.
+	if allow_metadata then
+		return metadata_artist(current.metadata)
+	end
+end
+
+--- Record and notify for a real title once its artist is available.
+local function finish_pending_track(track)
+	if not track or track ~= pending_track then return end
+	pending_track = nil
+	if track.seq ~= track_seq or M.shutting_down then return end
+	local current = state_mod.get_current()
+	local url = active_url(current)
+	if url == "" then url = track.url end
+	local artist = known_artist(current, url, metadata_ready) or ""
+	require("yt-player.notify").track_change(track.title, artist)
+	pcall(function()
+		require("yt-player.history").add({
+			title = track.title,
+			url = url,
+			channel = artist,
+			duration = current.duration or track.duration or 0,
+		})
+	end)
+end
+
 function M._handle_ipc_message(line)
 	if M.shutting_down then
 		return
@@ -559,7 +666,7 @@ function M._handle_ipc_message(line)
 	end
 
 	-- Resolve property name and data from observers or get_property responses
-	local prop_name, prop_data
+	local prop_name, prop_data, is_snapshot = nil, nil, false
 
 	if msg.event == "property-change" then
 		prop_name = msg.name
@@ -572,6 +679,10 @@ function M._handle_ipc_message(line)
 		end
 		return
 	elseif msg.request_id then
+		-- Initial get_property snapshots may still hold the pre-load URL or
+		-- filename and empty metadata. Only observed property updates drive
+		-- track changes, so the snapshot cannot mark a raw title as final.
+		is_snapshot = true
 		prop_name = M.request_map[msg.request_id]
 		M.request_map[msg.request_id] = nil
 		if msg.error == "success" and msg.data ~= nil then
@@ -583,7 +694,12 @@ function M._handle_ipc_message(line)
 	if prop_name then
 		if prop_name == "idle-active" then
 			idle = prop_data == true
-			if idle then state_mod.set_idle() end
+			if idle then
+				pending_track = nil
+				track_seq = track_seq + 1
+				pending_title, real_title_seen, metadata_ready = nil, false, false
+				state_mod.set_idle()
+			end
 			return
 		end
 		-- Special case: "pause" is inverted to "playing"
@@ -596,9 +712,14 @@ function M._handle_ipc_message(line)
 		end
 
 		if prop_name == "media-title" then
+			if is_snapshot or prop_data == nil or prop_data == "" then
+				return
+			end
 			if pending_title then
-				pending_title = prop_data or ""
+				-- Before file-loaded mpv reports the raw URL/filename, not a track.
+				pending_title = prop_data
 			elseif not idle then
+				real_title_seen = true
 				M._on_media_title(prop_data)
 			end
 			return
@@ -626,20 +747,52 @@ function M._handle_ipc_message(line)
 			end
 		end
 
-		if prop_name == "metadata" then
+		if prop_name == "metadata" and not is_snapshot then
 			local tags = type(prop_data) == "table" and prop_data or {}
-			local artist = tags.artist or tags.Artist or tags.ARTIST
+			metadata_ready = true
+			local current = state_mod.get_current()
+			local url = active_url(current)
+			local artist = mapped_artist(current, url) or metadata_artist(tags) or ""
 			state_mod.update({ artist = artist, album = tags.album or tags.Album or tags.ALBUM or "" })
+			-- When mpv reports the real title through metadata before the
+			-- media-title change arrives, prefer it over a raw pre-load name.
+			local meta_title = type(tags.title) == "string" and vim.trim(tags.title) or ""
+			if pending_track and meta_title ~= "" and meta_title ~= pending_track.title
+				and state_mod.is_track_title(meta_title) then
+				state_mod.update({ title = meta_title })
+				pending_track.title = meta_title
+				track_title = meta_title
+			end
+			-- Finish on the next loop tick so a media-title update from the
+			-- same IPC batch replaces any provisional pre-load title first.
+			if pending_track then
+				local track = pending_track
+				vim.schedule(function()
+					finish_pending_track(track)
+				end)
+			end
 		end
 	elseif msg.event == "start-file" then
 		idle = false
 		entry_id = msg.playlist_entry_id
 		-- media-title can arrive before the playlist changes, or for a skipped file.
 		pending_title = ""
+		pending_track, track_title = nil, nil
+		track_seq = track_seq + 1
+		metadata_ready, real_title_seen = false, false
 	elseif msg.event == "file-loaded" then
 		idle = false
-		if pending_title and pending_title ~= "" then M._on_media_title(pending_title) end
+		local fallback = pending_title
 		pending_title = nil
+		-- Untagged local files keep their pre-load filename, so mpv may not emit
+		-- another media-title. Give the real title a moment to arrive first.
+		if fallback and fallback ~= "" then
+			local seq = track_seq
+			vim.defer_fn(function()
+				if seq ~= track_seq or real_title_seen or M.shutting_down then return end
+				M._on_media_title(fallback, true)
+			end, 50)
+		end
 		if pending_seek then
 			local current = state_mod.get_current()
 			local item = current.playlist[current.playlist_pos + 1]
@@ -647,6 +800,9 @@ function M._handle_ipc_message(line)
 			if (pending_seek.id and pending_seek.id == entry_id)
 				or (not pending_seek.id and item and item.filename == pending_seek.filename) then
 				M.send_command({ "seek", pending_seek.position, "absolute" })
+				pending_seek = nil
+			elseif not pending_seek.id then
+				-- A different file loaded first: the seek target was superseded.
 				pending_seek = nil
 			end
 		end
@@ -657,49 +813,73 @@ function M._handle_ipc_message(line)
 	elseif msg.event == "end-file" then
 		if pending_seek and pending_seek.id and pending_seek.id == msg.playlist_entry_id then
 			pending_seek = nil
+		elseif pending_seek and not pending_seek.id
+			and (msg.reason == "error" or msg.reason == "stop" or msg.reason == "quit") then
+			pending_seek = nil
+		end
+		-- A short track can end before its metadata/scheduled fallback arrives.
+		-- Record it now while its state is still current.
+		if pending_track then
+			finish_pending_track(pending_track)
 		end
 		entry_id, pending_title = nil, nil
+		pending_track, track_title = nil, nil
+		track_seq = track_seq + 1
+		metadata_ready, real_title_seen = false, false
 		if msg.reason ~= "stop" and msg.reason ~= "quit" then
 			state_mod.update({ playing = false, position = 0, title = "Finished" })
 		end
 	elseif msg.event == "idle" then
 		idle = true
+		pending_track, track_title = nil, nil
+		track_seq = track_seq + 1
+		pending_title, metadata_ready, real_title_seen = nil, false, false
 		state_mod.set_idle()
 	end
 end
 
---- A new media-title means a new track: update title and artist together so the
---- track-change notification sees the artist, then record the track in history.
+--- A real media-title means a new track. Set the title/artist immediately so the
+--- UI clears stale values, then notify and record history once this file's
+--- metadata has had a chance to arrive.
 ---@param title string|nil
-function M._on_media_title(title)
+---@param is_fallback boolean|nil  True for the pre-load filename fallback
+function M._on_media_title(title, is_fallback)
 	local current = state_mod.get_current()
-	local active_url = M.current_url or ""
-	local active_item = current.playlist and current.playlist_pos and current.playlist[current.playlist_pos + 1]
-	if active_item and active_item.filename and active_item.filename ~= "" then
-		active_url = active_item.filename
-		M.current_url = active_url
+	local url = active_url(current)
+
+	-- Artist comes from search/radio/queue metadata first, then this file's own
+	-- tags. While the file's metadata is still pending, clear the old artist
+	-- instead of carrying it over to the new track.
+	local artist = mapped_artist(current, url) or ""
+	if artist == "" and metadata_ready then
+		artist = metadata_artist(current.metadata) or ""
 	end
-
-	-- Artist comes from search/radio/queue metadata, then mpv's own tags. Fall
-	-- back to "" so the previous track's artist never carries over.
-	local metadata = type(current.metadata) == "table" and current.metadata or {}
-	local artist = (active_url ~= "" and (current.artist_map or {})[active_url])
-		or metadata.artist
-		or metadata.Artist
-		or metadata.ARTIST
-		or ""
-
 	state_mod.update({ title = title or "Unknown", artist = artist })
 
-	if state_mod.is_track_title(title) then
-		pcall(function()
-			require("yt-player.history").add({
-				title = title,
-				url = active_url,
-				channel = artist,
-				duration = current.duration or 0,
-			})
-		end)
+	if not state_mod.is_track_title(title) then return end
+	-- mpv can re-emit media-title for the same file (tag updates, stream
+	-- metadata). It is still one track: refresh the display, notify once.
+	if track_title == title then return end
+	track_title = title
+
+	track_seq = track_seq + 1
+	local track = { title = title, url = url, duration = current.duration or 0, seq = track_seq }
+	pending_track = track
+	if is_fallback then
+		-- A real title, when mpv has one, is emitted with or before metadata;
+		-- allow that update to replace the filename before announcing it.
+		vim.defer_fn(function()
+			finish_pending_track(track)
+		end, metadata_ready and 150 or 500)
+	elseif metadata_ready then
+		finish_pending_track(track)
+	else
+		-- The observed metadata update tells us this file's title is final.
+		-- Wait for it (with a safety timeout) rather than announcing a
+		-- provisional startup/pre-load title without its artist.
+		vim.defer_fn(function()
+			finish_pending_track(track)
+		end, 500)
 	end
 end
 
@@ -789,6 +969,9 @@ function M._cleanup_ipc()
 	last_pause = nil
 	idle = false
 	entry_id, pending_seek, pending_title = nil, nil, nil
+	pending_track, track_title = nil, nil
+	track_seq = track_seq + 1
+	metadata_ready, real_title_seen = false, false
 	M.request_map = {}
 	M.current_url = ""
 	-- Commands queued for a player that is gone must not replay into the next one

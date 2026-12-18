@@ -57,7 +57,7 @@ function M.safe_truncate(str, max_width)
 		return ""
 	end
 	-- Strip control characters that would break nvim_buf_set_lines
-	str = str:gsub("[\n\r\t]", " ")
+	str = str:gsub("%c", " ")
 	if vim.fn.strdisplaywidth(str) <= max_width then
 		return str
 	end
@@ -251,7 +251,7 @@ function M.resolve_title(item, state)
 		and not raw_title:match("^https?://")
 		and not raw_title:match("^ytdl://")
 		and not raw_title:match("^watch%?v=") then
-		return tostring(raw_title):gsub("[\n\r\t]", " ")
+		return tostring(raw_title):gsub("%c", " ")
 	end
 
 	if not url or url == "" then
