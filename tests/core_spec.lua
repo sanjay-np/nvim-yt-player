@@ -1119,13 +1119,14 @@ local function run()
 		check(state.current.playlist_meta["u-raw"] == nil, "Remembered a placeholder as the title")
 
 		local ytdlp = require("yt-player.ytdlp")
-		local tracks = ytdlp.tracks
+		local tracks, executable = ytdlp.tracks, vim.fn.executable
+		vim.fn.executable = function() return 1 end
 		ytdlp.tracks = function(_, _, _, callback, on_batch)
 			on_batch({ { url = "u-import", title = "Imported", channel = "", duration = 14 } })
 			callback({}, nil)
 		end
 		require("yt-player.search").fetch_playlist("https://www.youtube.com/playlist?list=x")
-		ytdlp.tracks = tracks
+		ytdlp.tracks, vim.fn.executable = tracks, executable
 		check(known("u-import") == 14, "Playlist import lost track lengths")
 
 		-- An unplayed track is saved with its length, and it survives a restart.
