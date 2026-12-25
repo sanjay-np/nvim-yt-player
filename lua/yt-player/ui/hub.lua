@@ -769,7 +769,7 @@ local function setup_hub_keymaps()
 			vim.ui.input({ prompt = "New Playlist Name: " }, function(input)
 				if input and vim.trim(input) ~= "" then
 					local pl_mod = require("yt-player.playlists")
-					local lists = pl_mod.get_all()
+					local lists = vim.tbl_extend("force", {}, pl_mod.get_all())
 					local name = vim.trim(input)
 					if lists[name] then
 						vim.notify("YT Player: A playlist with that name already exists", vim.log.levels.WARN)
@@ -792,7 +792,7 @@ local function setup_hub_keymaps()
 				vim.ui.input({ prompt = "Rename playlist: ", default = pl_name }, function(input)
 					if input and vim.trim(input) ~= "" and vim.trim(input) ~= pl_name then
 						local pl_mod = require("yt-player.playlists")
-						local lists = pl_mod.get_all()
+						local lists = vim.tbl_extend("force", {}, pl_mod.get_all())
 						if lists[vim.trim(input)] then
 							vim.notify("YT Player: A playlist with that name already exists", vim.log.levels.WARN)
 							return

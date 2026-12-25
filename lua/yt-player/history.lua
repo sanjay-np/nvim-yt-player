@@ -9,9 +9,14 @@ local function history_path()
 	return vim.fn.stdpath("data") .. "/yt-player-history.json"
 end
 
---- Read history from disk
+--- Play history, newest first. Shared and cached: do not modify it.
 ---@return table[]
 function M.get()
+	return utils.read_json_cached(history_path(), "history")
+end
+
+--- A fresh copy to edit and save
+local function load()
 	return utils.read_json_store(history_path(), "history")
 end
 
@@ -28,7 +33,7 @@ function M.add(entry)
 		return
 	end
 
-	local history = M.get()
+	local history = load()
 
 	-- Remove duplicate if exists
 	local filtered = {}
@@ -62,7 +67,7 @@ function M.update_duration(url, duration)
 	if not url or url == "" or not duration or duration <= 0 then
 		return
 	end
-	local history = M.get()
+	local history = load()
 	local updated = false
 	for _, item in ipairs(history) do
 		if item.url == url and (not item.duration or item.duration == 0) then

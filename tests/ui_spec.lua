@@ -83,6 +83,11 @@ local function run()
 		if bounded then check(#lines <= height, string.format("View overflows: %d rows in %d", #lines, height)) end
 		return lines
 	end
+	-- The transport ends the view, except on Neovim 0.9: without window footers,
+	-- the key hints follow it.
+	local function transport_line(lines)
+		return lines[#lines - (vim.fn.has("nvim-0.10") == 1 and 0 or 1)] or ""
+	end
 	local function selection_visible(column, index)
 		local row = hub.item_rows[column][index]
 		check(row ~= nil, "Selected item is outside viewport: " .. index)
@@ -103,7 +108,7 @@ local function run()
 			fits(hub.win_id, hub.buf_id, true)
 			selection_visible(1, 100)
 			if dimensions[1] >= 60 and dimensions[2] >= 21 then
-				local last_line = api.nvim_buf_get_lines(hub.buf_id, -2, -1, false)[1] or ""
+				local last_line = transport_line(api.nvim_buf_get_lines(hub.buf_id, 0, -1, false))
 				check(last_line:find("[Space]", 1, true) ~= nil, "Transport disappeared on tab " .. tab)
 			end
 			if tab == 4 then
@@ -243,7 +248,12 @@ local function run()
 	local utils = require("yt-player.utils")
 	local original_input, original_write = vim.ui.input, utils.atomic_write_json
 	local writes = 0
-	utils.atomic_write_json = function() writes = writes + 1; return true end
+	utils.atomic_write_json = function() return false end
+	vim.ui.input = function(_, callback) callback("Unsaved") end
+	key(hub.buf_id, "N")
+	key(hub.buf_id, "r")
+	check(library.Unsaved == nil and library[hub.playlist_names[1]] ~= nil, "A failed save changed the loaded playlists")
+	utils.atomic_write_json = function(_, lists) writes = writes + 1; library = lists; return true end
 	local first_name, second_name = hub.playlist_names[1], hub.playlist_names[2]
 	vim.ui.input = function(_, callback) callback(second_name) end
 	key(hub.buf_id, "r")
@@ -278,7 +288,9 @@ local function run()
 	-- A live timer refresh uses the same layout without stealing search focus.
 	hub.open(2)
 	local focused_prompt = hub.search_prompt_win
-	check(api.nvim_win_get_config(focused_prompt).row == hub.header_height, "Search field overlaps the new application header")
+	local prompt_row = api.nvim_win_get_config(focused_prompt).row
+	if type(prompt_row) == "table" then prompt_row = prompt_row[false] end -- Neovim 0.9
+	check(prompt_row == hub.header_height, "Search field overlaps the new application header")
 	vim.wait(300, function() return false end)
 	check(api.nvim_get_current_win() == focused_prompt, "Live refresh stole search input focus")
 
@@ -350,7 +362,7 @@ local function run()
 		sleep.start(600)
 		hub.refresh()
 		local lines = fits(hub.win_id, hub.buf_id, true)
-		local last = lines[#lines]
+		local last = transport_line(lines)
 		check(last:find("SLEEP 10:00", 1, true) ~= nil, "Sleep countdown missing from transport: " .. last)
 		sleep.stop()
 		hub.refresh()

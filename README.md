@@ -71,7 +71,8 @@ The player opens as a framed terminal music station: an animated record deck, a 
 Before installing, ensure the following tools are available in your system `PATH`:
 - **Neovim** 0.9+
 - **mpv** (compiled with Lua support, enabled by default in most distribution packages)
-- **yt-dlp**
+- **yt-dlp**, reasonably up to date
+- **A JavaScript runtime** for `yt-dlp`, which recent versions need for YouTube. [Deno](https://deno.com) works without setup; others must be enabled in your yt-dlp config (for example `--js-runtimes node`).
 - **curl** *(optional)* is required for SponsorBlock and used for direct thumbnail downloads when available. Without it, the player fetches thumbnails through `yt-dlp`.
 
 ### Installing `mpv` and `yt-dlp`
@@ -301,7 +302,7 @@ Default configuration options:
 require("yt-player").setup({
   ui = {
     nerd_fonts = "auto", -- true, false, or "auto" (respects vim.g.have_nerd_font; otherwise Unicode)
-    theme = "auto",      -- automatically inherits your active colorscheme
+    theme = "auto",      -- "auto" follows your editor background; "light" or "dark" to force one
     border = "rounded",  -- "rounded", "single", "double", "solid", "none"
     visualizer = "wave", -- "wave", "bars", "dots", "none"
     cover_art = true,     -- false to disable artwork in the Deck, mini player, and Search
@@ -466,7 +467,7 @@ Neovim (Lua) ── UNIX Domain Socket ──➔ mpv ──➔ yt-dlp ──➔ 
 ## 🔧 Troubleshooting
 
 - **Something isn't working?**  
-  Run `:checkhealth yt-player` first. It verifies Neovim, `mpv`, `yt-dlp`, `curl`, `ffmpeg`, true-color support, artwork rendering, the mpv/IPC connection, and data files.
+  Run `:checkhealth yt-player` first. It verifies Neovim, `mpv`, `yt-dlp` (including its age and JavaScript runtime), `curl`, `ffmpeg`, true-color support, artwork rendering, the mpv/IPC connection, and data files.
 
 - **"Could not play …" or tracks skip instantly?**  
   The error message includes the reason given by `yt-dlp` or `mpv`. After three failures in a row, further errors are hidden until a track plays.

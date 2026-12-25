@@ -63,7 +63,7 @@ M.config = {
 
 	ui = {
 		nerd_fonts = "auto", -- true, false, or "auto"
-		theme = "auto", -- "auto" (adapts to colorscheme)
+		theme = "auto", -- "auto" (follows the editor background), "light", "dark"
 		border = "rounded", -- "rounded", "single", "double", "solid", "none"
 		visualizer = "wave", -- "wave", "bars", "dots", "none"
 		cover_art = true, -- Display YouTube thumbnails in the Deck, mini player, and Search

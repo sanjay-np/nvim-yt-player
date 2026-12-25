@@ -14,6 +14,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         neovim_version: [stable, nightly]
+        include:
+          # The oldest supported version. Its macOS builds are Intel-only.
+          - os: ubuntu-latest
+            neovim_version: v0.9.5
 
     steps:
       - name: Checkout Code
@@ -28,34 +32,15 @@ jobs:
       - name: Run Module Verification Tests
         run: |
           nvim --headless -u NONE -c 'set rtp+=.' -c 'lua
-          local modules = {
-            "yt-player",
-            "yt-player.commands",
-            "yt-player.health",
-            "yt-player.history",
-            "yt-player.init",
-            "yt-player.keymaps",
-            "yt-player.mpv",
-            "yt-player.notify",
-            "yt-player.player",
-            "yt-player.playlists",
-            "yt-player.radio",
-            "yt-player.search",
-            "yt-player.session",
-            "yt-player.sleep",
-            "yt-player.state",
-            "yt-player.status",
-            "yt-player.utils",
-            "yt-player.ui.hub",
-            "yt-player.ui.layout",
-            "yt-player.ui.views",
-            "yt-player.ui.window",
-            "yt-player.ui.theme",
-            "yt-player.ui.components.deck",
-          }
+          local modules = {}
+          for _, file in ipairs(vim.fn.globpath("lua/yt-player", "**/*.lua", false, true)) do
+            table.insert(modules, (file:gsub("^lua/", ""):gsub("%.lua$", ""):gsub("/", ".")))
+          end
+          assert(#modules > 20, "Module files were not found")
 
           for _, mod in ipairs(modules) do
-            assert(pcall(require, mod), "Failed to load module: " .. mod)
+            local ok, err = pcall(require, mod)
+            assert(ok, "Failed to load module " .. mod .. ": " .. tostring(err))
           end
 
           require("yt-player").setup({})
@@ -87,7 +72,8 @@ jobs:
           assert(line and line ~= "", "statusline empty")
 
           print("All CI verification assertions passed successfully!")
-          ' -c 'q'
+          vim.cmd("qa!")
+          ' -c 'cquit' # only reached when the script above failed
 
       - name: Run UI Regression Tests
         run: nvim --headless -u NONE -i NONE -n -c 'set rtp+=.' -c 'lua dofile("tests/ui_spec.lua")'

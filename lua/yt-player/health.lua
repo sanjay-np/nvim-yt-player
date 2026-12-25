@@ -14,6 +14,34 @@ local function first_line(command)
 	return line and vim.trim(line) or nil
 end
 
+-- YouTube changes often; yt-dlp itself calls versions older than this outdated.
+local YTDLP_MAX_AGE_DAYS = 90
+
+--- Check yt-dlp for the two usual causes of failing streams. Its verbose header
+--- covers both, and reflects the user's yt-dlp config as well as PATH.
+local function check_ytdlp(r)
+	local ok, output = pcall(vim.fn.system, { "yt-dlp", "-v" })
+	if not ok or type(output) ~= "string" then return end
+
+	local year, month, day = output:match("yt%-dlp version [^%s@]*@?(%d%d%d%d)%.(%d%d?)%.(%d%d?)")
+	if year then
+		local released = os.time({ year = tonumber(year), month = tonumber(month), day = tonumber(day) })
+		local age = math.floor((os.time() - released) / 86400)
+		if age > YTDLP_MAX_AGE_DAYS then
+			r.warn(string.format("yt-dlp is %d days old; update it if tracks fail to play", age))
+		end
+	end
+
+	-- Older versions have no such line, and do not use a runtime.
+	local runtime = output:match("JS runtimes: ([^\r\n]+)")
+	if runtime == "none" then
+		r.warn("yt-dlp has no JavaScript runtime, so YouTube tracks may fail to play. Install Deno, or enable "
+			.. "another one in your yt-dlp config (for example `--js-runtimes node`)")
+	elseif runtime then
+		r.ok("yt-dlp JavaScript runtime: " .. runtime)
+	end
+end
+
 --- Report through vim.health on 0.10+, falling back to the older report functions.
 local function reporter()
 	if type(vim.health) == "table" and type(vim.health.start) == "function" then
@@ -57,6 +85,10 @@ function M.check()
 		else
 			r.error(tool .. " is not installed or not in PATH (required for playback)")
 		end
+	end
+
+	if has("yt-dlp") then
+		check_ytdlp(r)
 	end
 
 	if has("curl") then

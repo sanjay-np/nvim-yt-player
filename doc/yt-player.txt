@@ -27,7 +27,7 @@ Playlists, and History.
 
 - Neovim 0.9+
 - mpv
-- yt-dlp
+- yt-dlp, with a JavaScript runtime such as Deno for YouTube
 - curl (optional: SponsorBlock and direct thumbnail downloads)
 - ffmpeg (optional: cover art rendering)
 
@@ -196,6 +196,11 @@ require("yt-player").setup({
   "pause" (default) pauses playback when the sleep timer fires; "stop" stops
   playback.
 
+`ui.theme` ~
+  "auto" (default) picks light or dark colors to suit the background of your
+  colorscheme. If it has none (transparent), the 'background' option decides.
+  Set "light" or "dark" to force one.
+
 `sponsorblock` ~
   Set to `true` to skip sponsor, intro, outro, self-promo, and non-music
   segments (requires curl).
@@ -203,9 +208,9 @@ require("yt-player").setup({
 ==============================================================================
 7. HEALTH CHECK                                            *yt-player-health*
 
-Run `:checkhealth yt-player` to check Neovim, mpv, yt-dlp, curl, ffmpeg,
-termguicolors, artwork support, the running mpv / IPC connection, and data
-files.
+Run `:checkhealth yt-player` to check Neovim, mpv, yt-dlp (including its age
+and JavaScript runtime), curl, ffmpeg, termguicolors, artwork support, the
+running mpv / IPC connection, and data files.
 
 ==============================================================================
 8. STATUSLINE                                          *yt-player-statusline*

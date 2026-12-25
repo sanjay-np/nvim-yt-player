@@ -87,6 +87,7 @@ local function run()
 		check(yt.config.youtube.player_client == "" and mpv.start(), "Unexpected default playback client")
 		check(not table.concat(args, " "):find("player_client", 1, true), "Default mpv launch forced a client")
 		check(vim.tbl_contains(args, "--idle=yes"), "mpv would exit without a URL")
+		check(vim.tbl_contains(args, "--volume-max=100"), "Volume keys can go past 100")
 		mpv.mpv_job_id = nil
 		-- Otherwise `:YT stop` and the end of the queue would quit mpv.
 		check(mpv.start("https://youtu.be/aaaaaaaaaaa") and vim.tbl_contains(args, "--idle=yes")
@@ -411,6 +412,14 @@ local function run()
 		event({ event = "start-file", playlist_entry_id = 23 })
 		event({ event = "file-loaded" })
 		check(#sent == 0, "Cancelled resume sought on a replacement track")
+
+		-- mpv would reject this and leave the volume unchanged.
+		utils.atomic_write_json(vim.fn.stdpath("data") .. "/yt-player-session.json", {
+			playlist = { { filename = "https://www.youtube.com/watch?v=aaaaaaaaaaa" } }, volume = 130,
+		})
+		sent = {}
+		require("yt-player.session").restore()
+		check(vim.deep_equal(sent[2], { "set_property", "volume", 100 }), "Resume asked for a volume mpv rejects")
 	end
 
 	-- Older mpv replies to loadfile without a playlist entry ID; a failed or
@@ -898,6 +907,68 @@ local function run()
 		state.set_connected(false)
 	end
 
+	-- The Hub redraws several times a second. It must not read files again unless
+	-- they changed, even with a queue full of tracks that have no title yet.
+	do
+		local playlists, history = require("yt-player.playlists"), require("yt-player.history")
+		local hub, ytdlp = require("yt-player.ui.hub"), require("yt-player.ytdlp")
+		local path = vim.fn.stdpath("data") .. "/yt-player-playlists.json"
+		local function id(prefix, index) return string.format("%s%08d", prefix, index) end
+		local function url(video) return "https://www.youtube.com/watch?v=" .. video end
+		local real_run, real_read, executable = ytdlp.run, utils.read_json_file, vim.fn.executable
+		local reads, lookups = 0, 0
+		ytdlp.run = function() lookups = lookups + 1 end -- lookups stay in flight
+		vim.fn.executable = function() return 1 end
+		utils.read_json_file = function(...)
+			reads = reads + 1
+			return real_read(...)
+		end
+		local cover_art = yt.config.ui.cover_art
+		yt.config.ui.cover_art = false
+
+		utils.atomic_write_json(path, { Saved = { { title = "Saved", url = url(id("sav", 1)) } } })
+		state.current.playlist, state.current.playlist_pos = {}, 0
+		for index = 1, 100 do state.current.playlist[index] = { filename = url(id("new", index)) } end
+		for tab = 1, 5 do
+			hub.open(tab)
+			hub.update_timer:stop()
+			vim.cmd("stopinsert")
+			hub.refresh()
+			reads = 0
+			for _ = 1, 5 do hub.refresh() end
+			check(reads == 0, string.format("Tab %d read files %d times in 5 redraws", tab, reads))
+		end
+		check(lookups > 0 and lookups <= 3, "Title lookups were not bounded: " .. lookups)
+		hub.close()
+
+		-- Saved titles are found through any link to the video, and a file changed
+		-- by another Neovim is noticed.
+		check(utils.resolve_title({ filename = "https://youtu.be/" .. id("sav", 1) }) == "Saved", "Did not find a title in playlists")
+		check(utils.known_title({ filename = url(id("ext", 1)) }) == nil, "Invented a title")
+		utils.atomic_write_json(path, { Saved = { { title = "Added elsewhere", url = url(id("ext", 1)) } } })
+		check(utils.known_title({ filename = url(id("ext", 1)) }) == "Added elsewhere", "Missed a change made by another Neovim")
+		history.add({ title = "Just played", url = url(id("his", 1)) })
+		check(utils.known_title({ filename = "https://youtu.be/" .. id("his", 1) }) == "Just played", "Missed a new history title")
+		check(history.get()[1].title == "Just played", "History is stale after playing a track")
+
+		-- Unsaved edits must never show up as if they had been saved.
+		local write = utils.atomic_write_json
+		utils.atomic_write_json = function() return false end
+		playlists.add_track("Saved", { title = "Lost", url = "lost" })
+		playlists.add_tracks("Other", { { title = "Lost", url = "lost" } })
+		playlists.remove_something("Saved")
+		history.update_duration(url(id("his", 1)), 50)
+		utils.atomic_write_json = write
+		local lists = playlists.get_all()
+		check(#lists.Saved == 1 and lists.Other == nil and history.get()[1].duration == 0, "A failed save changed the loaded data")
+		vim.fn.delete(path)
+		check(next(playlists.get_all()) == nil, "Deleted playlists are still listed")
+
+		yt.config.ui.cover_art = cover_art
+		ytdlp.run, utils.read_json_file, vim.fn.executable = real_run, real_read, executable
+		state.current.playlist = {}
+	end
+
 	-- An outdated cached SponsorBlock script is replaced with one that compiles.
 	do
 		local path = vim.fn.stdpath("cache") .. "/yt_sponsorblock.lua"
@@ -1132,11 +1203,49 @@ local function run()
 	do
 		local api = vim.api
 		api.nvim_set_hl(0, "YtPlayerArtist", { fg = 0x123456 })
-		api.nvim_set_hl(0, "NormalFloat", { bg = 0xffffff })
+		api.nvim_set_hl(0, "Normal", { bg = 0x000000 })
+		api.nvim_exec_autocmds("ColorScheme", {})
+		api.nvim_set_hl(0, "Normal", { bg = 0xffffff })
 		local before = api.nvim_get_hl(0, { name = "YtPlayerAccent" }).fg
 		api.nvim_exec_autocmds("ColorScheme", {})
 		check(api.nvim_get_hl(0, { name = "YtPlayerAccent" }).fg ~= before, "Palette ignored the colorscheme change")
 		check(api.nvim_get_hl(0, { name = "YtPlayerArtist" }).fg == 0x123456, "Theme refresh clobbered a user highlight")
+
+		-- ui.theme overrides the guess from the background, also after a refresh.
+		local theme = require("yt-player.ui.theme")
+		local function accent() return api.nvim_get_hl(0, { name = "YtPlayerAccent" }).fg end
+		local light, dark = 0x26795b, 0x8ee3b5
+		theme.setup({ theme = "auto" })
+		check(accent() == light, "Light background did not pick the light palette")
+		theme.setup({ theme = "dark" })
+		check(accent() == dark, 'theme = "dark" was ignored')
+		api.nvim_exec_autocmds("ColorScheme", {})
+		check(accent() == dark, 'theme = "dark" was lost on a colorscheme change')
+		api.nvim_set_hl(0, "Normal", { bg = 0x000000 })
+		theme.setup({ theme = "light" })
+		check(accent() == light, 'theme = "light" was ignored')
+		notes = {}
+		theme.setup({ theme = "solarized" })
+		check(accent() == dark and #notes == 1 and notes[1]:find("solarized", 1, true), "Unknown theme was accepted silently")
+		theme.setup({})
+		check(#notes == 1, "A missing theme was reported as unknown")
+
+		-- The player shows Normal's background, never NormalFloat's. Without one,
+		-- 'background' decides, and it must not outrank a real color.
+		local original_background = vim.o.background
+		for _, case in ipairs({
+			{ normal = "#101010", float = "#ffffff", background = "light", expected = dark },
+			{ normal = "#fafafa", float = "#000000", background = "dark", expected = light },
+			{ normal = "NONE", float = "#ffffff", background = "dark", expected = dark },
+			{ normal = "NONE", float = "#000000", background = "light", expected = light },
+		}) do
+			vim.o.background = case.background
+			vim.cmd("highlight Normal guibg=" .. case.normal)
+			vim.cmd("highlight NormalFloat guibg=" .. case.float)
+			api.nvim_exec_autocmds("ColorScheme", {})
+			check(accent() == case.expected, "Wrong automatic palette for " .. vim.inspect(case))
+		end
+		vim.o.background = original_background
 	end
 
 	check(utils.format_speed(1.25) == "1.25x" and utils.format_speed(2) == "2x", "Speed formatting drops digits")
@@ -1285,6 +1394,41 @@ local function run()
 		check(ok_health, "Health check threw: " .. tostring(health_err))
 		local text = table.concat(messages, "\n")
 		check(text:find("yt-dlp is not installed", 1, true) ~= nil, "Health check missed a missing requirement")
+
+		-- An outdated yt-dlp or a missing JavaScript runtime breaks YouTube playback.
+		local real_system, header = vim.fn.system, ""
+		vim.fn.executable = function() return 1 end
+		vim.fn.system = function(command)
+			return command[2] == "-v" and header or real_system({ "echo", "1.0" })
+		end
+		local function verbose(age_days, runtime, prefix)
+			return "[debug] Command-line config: ['-v']\n[debug] yt-dlp version " .. (prefix or "stable@")
+				.. os.date("%Y.%m.%d", os.time() - age_days * 86400) .. " from yt-dlp/yt-dlp (pip)\n"
+				.. (runtime and "[debug] JS runtimes: " .. runtime .. "\n" or "") .. "Usage: yt-dlp [OPTIONS] URL\n"
+		end
+		local function report(output)
+			header = output
+			local warnings, oks = {}, {}
+			vim.health = {
+				start = function() end,
+				ok = function(msg) table.insert(oks, msg) end,
+				warn = function(msg) table.insert(warnings, msg) end,
+				error = function() end,
+			}
+			health.check()
+			vim.health = real_health
+			return table.concat(warnings, "\n"), table.concat(oks, "\n")
+		end
+		local warnings, oks = report(verbose(5, "deno-2.9.9"))
+		check(not warnings:find("yt%-dlp") and oks:find("JavaScript runtime: deno-2.9.9", 1, true), "Healthy yt-dlp was not reported: " .. warnings)
+		warnings = report(verbose(200, "none"))
+		check(warnings:find("yt%-dlp is %d+ days old") and warnings:find("no JavaScript runtime", 1, true), "Missed an outdated yt-dlp or missing runtime: " .. warnings)
+		-- Builds without a channel name, from before yt-dlp used a runtime.
+		warnings, oks = report(verbose(200, nil, ""))
+		check(warnings:find("days old", 1, true) and not (warnings .. oks):find("JavaScript", 1, true), "Misjudged a yt-dlp without runtime support")
+		warnings, oks = report("unexpected output")
+		check(not (warnings .. oks):find("days old", 1, true) and not (warnings .. oks):find("JavaScript", 1, true), "Judged unknown yt-dlp output")
+		vim.fn.system, vim.fn.executable = real_system, original_executable
 	end
 
 	vim.fn.delete(root, "rf")

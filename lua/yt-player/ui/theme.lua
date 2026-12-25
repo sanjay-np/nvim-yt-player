@@ -85,6 +85,12 @@ function M.setup(config)
 		end
 	end
 
+	if not vim.tbl_contains({ "auto", "light", "dark" }, config.theme or "auto") then
+		vim.notify(
+			string.format("YT Control: Unknown ui.theme %s (use \"auto\", \"light\" or \"dark\")", vim.inspect(config.theme)),
+			vim.log.levels.WARN
+		)
+	end
 	M.setup_highlights(config.theme)
 
 	-- Update highlights dynamically if the colorscheme or background changes
@@ -112,8 +118,9 @@ end
 local applied = {}
 
 --- Setup highlight groups linked to Neovim's standard theme
----@param theme_override string|nil
-function M.setup_highlights(theme_override)
+---@param theme string|nil  "light" or "dark" picks that palette; otherwise it
+--- follows the editor background
+function M.setup_highlights(theme)
 	local function def_hl(name, opts)
 		-- Leave the terminal/editor background visible on every player surface.
 		opts.bg = "NONE"
@@ -129,20 +136,17 @@ function M.setup_highlights(theme_override)
 		local ok, value = pcall(vim.api.nvim_get_hl, 0, { name = group, link = false })
 		return ok and value[key] or fallback
 	end
-	local bg = color("NormalFloat", "bg", color("Normal", "bg", 0x141b24))
-	local light = ((math.floor(bg / 65536) % 256) + (math.floor(bg / 256) % 256) + bg % 256) > 460
-	local function mix(a, b, ratio)
-		local result = 0
-		for _, power in ipairs({ 65536, 256, 1 }) do
-			local channel = math.floor((math.floor(a / power) % 256) * (1 - ratio) + (math.floor(b / power) % 256) * ratio)
-			result = result + channel * power
-		end
-		return result
+	-- Player windows are transparent, so Normal's background is the one behind the
+	-- text. It is missing in transparent setups and in the stock colors of Neovim
+	-- 0.9; Neovim then knows best through 'background', which it asks the terminal.
+	local light = vim.o.background == "light"
+	local bg = color("Normal", "bg")
+	if theme == "light" or theme == "dark" then
+		light = theme == "light"
+	elseif bg then
+		light = ((math.floor(bg / 65536) % 256) + (math.floor(bg / 256) % 256) + bg % 256) > 460
 	end
-	bg = mix(bg, light and 0xf2f5fa or 0x111922, light and 0.25 or 0.65)
 	local palette = {
-		bg = bg,
-		panel = mix(bg, light and 0x000000 or 0xffffff, 0.035),
 		fg = color("Normal", "fg", light and 0x263445 or 0xd9e2ef),
 		muted = light and 0x627084 or 0x8594a8,
 		border = light and 0x8c9db1 or 0x60758d,

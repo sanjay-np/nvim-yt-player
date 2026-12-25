@@ -90,7 +90,8 @@ function M.restore()
 	if selected and selected > 1 then
 		mpv.send_command({ "playlist-play-index", selected - 1 })
 	end
-	mpv.send_command({ "set_property", "volume", data.volume or 100 })
+	-- mpv rejects a volume above its maximum, which older sessions may hold
+	mpv.send_command({ "set_property", "volume", math.min(tonumber(data.volume) or 100, 100) })
 	mpv.send_command({ "set_property", "speed", data.speed or 1 })
 	mpv.send_command({ "set_property", "loop-file", data.loop_file or "no" })
 	mpv.send_command({ "set_property", "loop-playlist", data.loop_playlist or "no" })

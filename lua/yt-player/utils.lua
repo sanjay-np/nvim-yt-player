@@ -242,6 +242,25 @@ function M.read_json_store(filepath, label)
 	return data
 end
 
+local store_cache = {}
+
+---Like read_json_store, but only reads the file again after it changed on disk,
+---whether through this Neovim or another. For code that runs on every redraw.
+---The result is shared: callers must not modify it.
+---@param filepath string
+---@param label string
+---@return table
+function M.read_json_cached(filepath, label)
+	local stat = (vim.uv or vim.loop).fs_stat(filepath)
+	local version = stat and table.concat({ stat.ino, stat.size, stat.mtime.sec, stat.mtime.nsec }, ":") or "missing"
+	local cached = store_cache[filepath]
+	if not cached or cached.version ~= version then
+		cached = { version = version, data = M.read_json_store(filepath, label) }
+		store_cache[filepath] = cached
+	end
+	return cached.data
+end
+
 ---Extract YouTube 11-char Video ID from any standard or shortened URL
 ---@param url string|nil
 ---@return string|nil
@@ -264,6 +283,34 @@ local title_cache = {}
 local resolving_titles = {}
 local retry_after = {}
 local active_lookups = 0
+
+local function clean_title(value)
+	if type(value) == "table" then value = value.title or value.name end
+	if type(value) == "string" and value ~= "" and not value:match("^https?://") then
+		return value
+	end
+end
+
+-- Titles by video ID for each loaded history or playlists file. Rows without a
+-- title are looked up on every redraw, so they must not scan every saved track.
+local title_indexes = setmetatable({}, { __mode = "k" })
+
+---@param store table  The loaded file; a changed file is a new table
+---@param lists table  Its track lists
+local function titles_by_id(store, lists)
+	local index = title_indexes[store]
+	if not index then
+		index = {}
+		for _, list in pairs(lists) do
+			for _, track in ipairs(list) do
+				local id, title = M.extract_video_id(track.url), clean_title(track.title)
+				if id and title and not index[id] then index[id] = title end
+			end
+		end
+		title_indexes[store] = index
+	end
+	return index
+end
 
 ---Title of a playlist item or URL from metadata, history or playlists.
 ---@param item table|string { title, filename, url }
@@ -299,23 +346,9 @@ function M.known_title(item, state)
 
 	state = state or require("yt-player.state").get_current()
 
-	local function extract_clean_text(val)
-		if not val then
-			return nil
-		end
-		local s = val
-		if type(val) == "table" then
-			s = val.title or val.name
-		end
-		if type(s) == "string" and s ~= "" and not s:match("^https?://") then
-			return s
-		end
-		return nil
-	end
-
 	-- Check state.playlist_meta
 	if state and state.playlist_meta and state.playlist_meta[url] then
-		local meta_t = extract_clean_text(state.playlist_meta[url])
+		local meta_t = clean_title(state.playlist_meta[url])
 		if meta_t then
 			title_cache[url] = meta_t
 			return meta_t
@@ -331,7 +364,7 @@ function M.known_title(item, state)
 
 		if state and state.playlist_meta then
 			for k, v in pairs(state.playlist_meta) do
-				local clean = extract_clean_text(v)
+				local clean = clean_title(v)
 				if clean and type(k) == "string" and k:find(vid_id, 1, true) then
 					title_cache[url] = clean
 					title_cache[vid_id] = clean
@@ -340,32 +373,15 @@ function M.known_title(item, state)
 			end
 		end
 
-		local ok_h, hist_mod = pcall(require, "yt-player.history")
-		if ok_h and hist_mod.get then
-			local history = hist_mod.get() or {}
-			for _, h in ipairs(history) do
-				local clean = extract_clean_text(h.title)
-				if clean and h.url and h.url:find(vid_id, 1, true) then
-					title_cache[url] = clean
-					title_cache[vid_id] = clean
-					return clean
-				end
-			end
+		local history = require("yt-player.history").get()
+		local saved = titles_by_id(history, { history })[vid_id]
+		if not saved then
+			local lists = require("yt-player.playlists").get_all()
+			saved = titles_by_id(lists, lists)[vid_id]
 		end
-
-		local ok_p, pl_mod = pcall(require, "yt-player.playlists")
-		if ok_p and pl_mod.get_all then
-			local lists = pl_mod.get_all() or {}
-			for _, list in pairs(lists) do
-				for _, tr in ipairs(list) do
-					local clean = extract_clean_text(tr.title)
-					if clean and tr.url and tr.url:find(vid_id, 1, true) then
-						title_cache[url] = clean
-						title_cache[vid_id] = clean
-						return clean
-					end
-				end
-			end
+		if saved then
+			title_cache[url], title_cache[vid_id] = saved, saved
+			return saved
 		end
 	end
 	return nil

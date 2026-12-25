@@ -310,6 +310,7 @@ function M.start(url)
 		"mpv",
 		"--no-video",
 		"--no-terminal",
+		"--volume-max=100", -- mpv allows 130 by default; `:YT volume` stops at 100
 		"--input-ipc-server=" .. M.ipc_socket_path,
 	}
 

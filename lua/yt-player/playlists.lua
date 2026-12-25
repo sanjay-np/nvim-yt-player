@@ -8,13 +8,18 @@ local function get_path()
 	return vim.fn.stdpath("data") .. "/yt-player-playlists.json"
 end
 
---- Read all playlists
+--- All playlists. Shared and cached: copy before modifying it.
 ---@param read_only boolean|nil Skip corrupt-file recovery during command completion
 ---@return table { [playlist_name] = { {title, url, duration, added_at}, ... } }
 function M.get_all(read_only)
 	if read_only then
 		return (utils.read_json_file(get_path(), {}))
 	end
+	return utils.read_json_cached(get_path(), "playlists")
+end
+
+--- A fresh copy to edit and save
+local function load()
 	return utils.read_json_store(get_path(), "playlists")
 end
 
@@ -65,7 +70,7 @@ function M.add_track(playlist_name, track)
 		return
 	end
 
-	local lists = M.get_all()
+	local lists = load()
 	if type(lists[playlist_name]) ~= "table" then
 		lists[playlist_name] = {}
 	end
@@ -91,7 +96,7 @@ end
 ---@param tracks table[]
 ---@return boolean saved
 function M.add_tracks(playlist_name, tracks)
-	local lists = M.get_all()
+	local lists = load()
 	local list = type(lists[playlist_name]) == "table" and lists[playlist_name] or {}
 	lists[playlist_name] = list
 	local present, added = {}, 0
@@ -171,7 +176,7 @@ end
 
 --- Remove a track or an entire playlist
 function M.remove_something(playlist_name, track_url)
-	local lists = M.get_all()
+	local lists = load()
 	if not lists[playlist_name] then
 		return false
 	end
