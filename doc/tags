@@ -1,13 +1,17 @@
+:YT-resume	yt-player.txt	/*:YT-resume*
 :YT-sleep	yt-player.txt	/*:YT-sleep*
 yt-player	yt-player.txt	/*yt-player*
 yt-player-commands	yt-player.txt	/*yt-player-commands*
 yt-player-config	yt-player.txt	/*yt-player-config*
 yt-player-cookies	yt-player.txt	/*yt-player-cookies*
+yt-player-even-volume	yt-player.txt	/*yt-player-even-volume*
 yt-player-health	yt-player.txt	/*yt-player-health*
 yt-player-hub-keys	yt-player.txt	/*yt-player-hub-keys*
 yt-player-introduction	yt-player.txt	/*yt-player-introduction*
 yt-player-keep-playing	yt-player.txt	/*yt-player-keep-playing*
 yt-player-player-keys	yt-player.txt	/*yt-player-player-keys*
+yt-player-prefetch	yt-player.txt	/*yt-player-prefetch*
+yt-player-remember-position	yt-player.txt	/*yt-player-remember-position*
 yt-player-requirements	yt-player.txt	/*yt-player-requirements*
 yt-player-statusline	yt-player.txt	/*yt-player-statusline*
 yt-player.txt	yt-player.txt	/*yt-player.txt*

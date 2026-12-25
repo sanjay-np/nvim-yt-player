@@ -30,6 +30,7 @@ The player opens as a framed terminal music station: an animated record deck, a 
 - 🚀 **Save 1.5GB+ RAM**: Stop keeping memory-hungry browser tabs open just to listen to study or coding music in the background.
 - ⚡ **Zero-Freeze Asynchronous IPC**: Communicates directly with a background `mpv` process over a local UNIX domain socket. Stream extraction and playback never block your editor or drop keystrokes.
 - ⏩ **Optional SponsorBlock**: Set `sponsorblock = true` to skip sponsor segments, intros, outros, self-promos, and non-music sections so your focus remains uninterrupted (uses `curl`).
+- ⏭️ **Short Gaps Between Tracks**: The next track is looked up while the current one plays, so it starts in under a second instead of several. See [Gaps between tracks](#gaps-between-tracks).
 - 📻 **Endless Autoplay Radio**: When the last track starts, Radio queues recommendations from YouTube Mix. If the Mix has no new videos, Radio searches by title and, when available, channel name. It prioritizes results from the same channel and skips videos already in the queue or play history.
 - 👥 **Multi-Instance Sync**: Open Neovim across multiple tmux panes or terminals. They all share one background `mpv`: an instance that finds a player already running attaches to it instead of starting a second one. Radio on/off and the sleep timer apply to all of them (needs mpv 0.36+).
 - 🎧 **Keep Playing After Exit** *(optional)*: Set `keep_playing = true` and the music goes on when you close your last Neovim. The next one you open takes over again. See [Keep playing after exit](#keep-playing-after-exit).
@@ -48,10 +49,12 @@ The player opens as a framed terminal music station: an animated record deck, a 
   - `:YT player` — Toggles a docked sidebar panel with the same deck and framed queue.
 - **🔍 YouTube Search with Instant Preview (`:YT search`)**:
   - Search YouTube directly from Neovim. Browse titles, channels, and track durations. Track Details shows the selected video's publication date when available. Play immediately (`<CR>`), play next (`P`), append to queue (`a`), save to playlist (`s`), or paginate for more results (`L`).
+- **📺 More From a Channel (`C`)**:
+  - Press `C` on any track, in any tab, to list its channel's videos, newest first. Play, queue, or save them like search results, and load more with `L`. `:YT channel` does the same for the current track.
 - **📝 Interactive Table Queue Editor (`:YT queue_edit`)**:
-  - Reorder tracks interactively with `J`/`K`, play one next with `P`, remove with `dd`, or shuffle the entire queue with `S`. Save the whole queue as a playlist with `W`. Currently playing track is highlighted in bold green.
+  - Reorder tracks interactively with `J`/`K`, play one next with `P`, remove with `dd` (undo with `u`), or shuffle the entire queue with `S`. Save the whole queue as a playlist with `W`. Currently playing track is highlighted in bold green.
 - **📁 Master-Detail Playlists Manager (`:YT playlists`)**:
-  - Browse local playlists and their tracks across two panes (or toggle with `Tab`). Create (`N`), rename (`r`), play (`<CR>`), queue (`a`), or remove tracks/playlists (`dd` with confirmation).
+  - Browse local playlists and their tracks across two panes (or toggle with `Tab`). Create (`N`), rename (`r`), play (`<CR>`), queue (`a`), reorder tracks (`J`/`K`), or remove tracks/playlists (`dd`, undo with `u`).
 - **🕐 Play History Timeline (`:YT history`)**:
   - Persistent timeline with relative timestamps (`5m ago`, `2h ago`), instant replay, and one-key queueing. Clear history anytime with `:YT history clear` (or `:YT history_clear`).
 - **🎵 Rapid Playlist Ingestion (`:YT queue_playlist`)**:
@@ -61,7 +64,11 @@ The player opens as a framed terminal music station: an animated record deck, a 
 - **🔎 Filter Long Lists (`f`)**:
   - Narrow down the queue, playlists, or history by title and artist while you type.
 - **💾 Session Resume (`:YT resume`)**:
-  - The queue, current track, position, volume, speed, and repeat mode are saved when Neovim exits and restored with `:YT resume`.
+  - The queue, current track, position, volume, speed, and repeat mode are saved while you listen, so `:YT resume` also works after a crash or restart. See [Resuming a session](#resuming-a-session).
+- **📌 Remembers Your Place**:
+  - Mixes, podcasts, and other tracks of 20 minutes or more continue where you left them the next time you play them. See [Long tracks](#long-tracks).
+- **🔉 Even Volume** *(optional)*:
+  - Play quiet and loud uploads equally loud. Press `e`, or set `even_volume = true`. See [Even volume](#even-volume).
 - **😴 Sleep Timer (`:YT sleep 30m`)**:
   - Pause (or stop) playback after a delay (`30`, `30m`, `1h`, `1h30m`, `90s`, or `cancel`). The countdown appears in the Hub transport bar. Set `sleep.action = "stop"` to stop instead of pause. The timer still fires if you close the Neovim that set it, as long as the music goes on.
 - **✨ Adaptive Themes & Icons**:
@@ -214,19 +221,23 @@ When inside the unified Hub window, navigate and control playback with the follo
 | `n` / `b` | Skip to next / previous track in queue |
 | `+` / `-` | Volume up / down (±5%) |
 | `m` | Toggle mute |
+| `e` | Toggle even volume |
 | `>` / `<` | Speed up / down (±0.25x) |
 | `h` / `l` | Seek ±5s (relative) / switch playlist pane |
+| `0` | Start the track over |
 | `[` / `]` | Previous / next chapter (of tracks that have chapters) |
 | `c` | Choose a chapter from a list |
 | `/` or `i` | Focus YouTube search input (switches to Search tab) |
 | `a` / `A` / `<C-a>` | Contextual queue: queue search result, playlist track, or history item; save active queue track |
 | `P` | Play the selection right after the current track (search result, history item, playlist track, whole playlist, or queue track) |
 | `s` | Save selected track to a local playlist |
+| `C` | List more videos from the selected track's channel (in the Search tab) |
 | `W` | Save the whole queue as a playlist (Deck and Queue tabs). Choosing an existing playlist adds only the tracks it doesn't have |
-| `dd` | Remove item from queue / delete playlist (with confirmation) |
-| `J` / `K` | Move selected track down / up in queue |
+| `dd` | Remove a track from the queue or a playlist / delete playlist (with confirmation) |
+| `u` | Undo `dd`, one removal at a time. Works per tab: the queue on Deck and Queue, playlists on Playlists |
+| `J` / `K` | Move selected track down / up in the queue or a playlist |
 | `S` | Shuffle queue |
-| `L` | Load more search results (pagination) |
+| `L` | Load more search results or channel videos (pagination) |
 | `N` | Create a new playlist (Playlists tab) |
 | `r` | Toggle autoplay radio mode (on Playlists tab: rename selected playlist) |
 | `R` | Cycle repeat mode (**Track** 🔂 → **Queue** 🔁 → **Off**) |
@@ -254,6 +265,7 @@ When either the docked side-panel (`:YT player`) or floating window (`:YT mini`)
 | `n` / `b` | **Next** / **Previous** track |
 | `+` / `-` | **Volume** ±5% |
 | `m` | **Mute** toggle |
+| `e` | **Even volume** toggle |
 | `>` / `<` | **Speed** ±0.25x |
 | `l` / `h` | **Seek** ±5s (relative) |
 | `L` / `H` | **Seek** ±30s (relative) |
@@ -285,6 +297,7 @@ All commands are available under the master `:YT` command with tab completion:
 | `:YT volume <0-100>` | Set playback volume |
 | `:YT vol_up` / `:YT vol_down` | Increase / decrease volume by 5% |
 | `:YT mute` | Toggle mute state |
+| `:YT even_volume [on\|off\|toggle]` | Play quiet and loud tracks [equally loud](#even-volume) (OFF by default) |
 | `:YT speed [value]` | Set or inspect speed (e.g. `:YT speed 1.25`, `:YT speed up`, `:YT speed +0.1`) |
 | `:YT shuffle` | Shuffle active queue |
 | `:YT repeat_toggle` | Cycle repeat mode (Track → Queue → Off), just like `R` |
@@ -292,6 +305,7 @@ All commands are available under the master `:YT` command with tab completion:
 | `:YT player` | Toggle docked player sidebar panel |
 | `:YT mini` | Toggle top-right floating Mini HUD |
 | `:YT search [query]` | Open search tab inside the Hub (with optional query) |
+| `:YT channel` | List more videos from the current track's channel |
 | `:YT queue <url or query>` | Append a track to the active queue |
 | `:YT play_next <url or query>` | Play a URL or search query right after the current track |
 | `:YT queue_save [name]` | Save the whole queue as a playlist, or add its new tracks to an existing one. Without a name, choose from a list |
@@ -299,8 +313,8 @@ All commands are available under the master `:YT` command with tab completion:
 | `:YT queue_playlist <url>` | Parse and append an entire YouTube playlist |
 | `:YT playlists [name]` | Open the playlist manager (Tab 4). `:YT playlists Late Night` selects **Late Night** without starting playback. |
 | `:YT history` | Open play history timeline inside the Hub (Tab 5) |
-| `:YT history clear` / `:YT history_clear` | Clear saved play history |
-| `:YT resume` | Restore the queue, track, position, volume, speed, and repeat mode saved when Neovim last exited |
+| `:YT history clear` / `:YT history_clear` | Clear saved play history, including your place in long tracks |
+| `:YT resume` | Restore the last queue, track, position, volume, speed, and repeat mode. While something is playing, [switch to the queue from before](#resuming-a-session) |
 | `:YT sleep [duration\|cancel]` | Pause playback after a delay (`30`, `30m`, `1h`, `1h30m`, `90s`). No argument reports the time left; `cancel` clears the timer |
 
 ---
@@ -380,6 +394,12 @@ require("yt-player").setup({
 
   keep_playing = false, -- true: the music goes on after you close the last Neovim
 
+  remember_position = 20, -- continue tracks of at least this many minutes where you left them; false: never
+
+  prefetch = true, -- look up the next track early, for a shorter gap; false: only when it is due
+
+  even_volume = false, -- true: play quiet and loud tracks equally loud
+
   sponsorblock = false, -- true: skip sponsor, intro, outro, self-promo, and non-music segments (needs curl)
 
   sleep = {
@@ -389,6 +409,45 @@ require("yt-player").setup({
 })
 ```
 
+### Resuming a session
+
+`:YT resume` brings back the last queue and continues where you left off. There is nothing to turn on:
+
+- Changes to the queue are saved within about 5 seconds, and the position about every 30 seconds.
+- After `:YT stop` or a finished queue, `:YT resume` brings that queue back. A finished one starts from its first track.
+- While something is playing, `:YT resume` switches to the queue saved before the current `mpv` started. Run it again to switch back.
+- If tracks can't be loaded, for example offline, your saved place is kept.
+
+### Long tracks
+
+Tracks of 20 minutes or more continue where you left them, however you play them again: from the history, a search, a playlist, or the queue.
+
+- To start over, press `0` in the Hub or run `:YT seek 0`.
+- Once you reach the last minute, the track starts from the beginning next time.
+- The first minute doesn't count, so you can start over for a moment without losing your place.
+- A link to a certain moment (`&t=90s`) starts at that moment.
+- The places in the last 200 tracks are kept. `:YT history clear` forgets them.
+- Set `remember_position` to another number of minutes, or to `false` to turn this off.
+
+### Gaps between tracks
+
+`mpv` asks `yt-dlp` for a track's stream only when the track is due, which means several seconds of silence. So the plugin looks up the next track about 5 seconds after the current one starts:
+
+- The next track usually starts in under a second, also when you skip to it with `n`.
+- If you change what plays next, the new track is looked up once you leave the queue alone for 5 seconds.
+- It runs inside `mpv`, so it also works with [no Neovim open](#keep-playing-after-exit).
+- It works for YouTube links. If your own `mpv` configuration sets a `ytdl_path`, the plugin leaves it alone and doesn't look ahead.
+- Set `prefetch = false` to turn it off. That takes effect the next time `mpv` starts.
+
+### Even volume
+
+Some uploads are much quieter than others. With even volume on, they all play at about the level YouTube itself aims for (-14 LUFS). Quiet and loud parts within a song stay apart.
+
+- Press `e` in the Hub or a player, or run `:YT even_volume`. The Deck shows `EVEN` next to the volume.
+- That lasts for this session. To always start with it, set `even_volume = true`.
+- It applies to every Neovim that shares the player.
+- It needs an `mpv` whose FFmpeg has the `loudnorm` filter. Without it, you get a message and tracks play as usual.
+
 ### Keep playing after exit
 
 By default, `mpv` quits when you close the last Neovim. With `keep_playing = true` it plays on:
@@ -396,7 +455,7 @@ By default, `mpv` quits when you close the last Neovim. With `keep_playing = tru
 - The next Neovim you open connects to it and shows the same queue. If you lazy-load the plugin, it connects on your first `:YT` command.
 - `mpv` exits by itself at the end of the queue. Radio needs an open Neovim to add tracks, so it can't extend the queue until you open one.
 - A running sleep timer still fires.
-- Tracks that start while no Neovim is open aren't added to the history.
+- Tracks that start while no Neovim is open aren't added to the history, and your place in long tracks isn't updated.
 - To end the music with Neovim, pause or stop it before you close the last one. `:YT resume` still brings a paused queue back.
 
 ### YouTube login
@@ -504,7 +563,8 @@ Neovim (Lua) ── UNIX Domain Socket ──➔ mpv ──➔ yt-dlp ──➔ 
 
 1. **Client / Daemon Architecture**: Neovim spawns a detached, headless background `mpv` process with IPC enabled over a local UNIX domain socket.
 2. **Multi-Instance Registry**: All Neovim instances share one `mpv` through a socket at `stdpath("cache")/nvim-yt-player/ipc.sock`. An instance that finds a player listening there attaches to it rather than spawning another. A client registry tracks the open instances: playback continues while any of them is running, and `mpv` is shut down when the last one exits (unless `keep_playing` is on).
-3. **Zero UI Blocking**: All network operations, JSON parsing, and metadata fetching (`yt-dlp`) execute asynchronously using `vim.uv` (libuv) child processes and pipes.
+3. **Looking Ahead**: A small script inside `mpv` looks up the next track. `mpv` then gets the result from a stand-in for `yt-dlp`, which runs the real one for everything else. Both are in `stdpath("cache")/nvim-yt-player/prefetch`.
+4. **Zero UI Blocking**: All network operations, JSON parsing, and metadata fetching (`yt-dlp`) execute asynchronously using `vim.uv` (libuv) child processes and pipes.
 
 ---
 

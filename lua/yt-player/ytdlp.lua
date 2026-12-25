@@ -84,6 +84,7 @@ local function parse_track(line)
 		url = url,
 		title = text(item.title) or "Unknown",
 		channel = text(item.channel) or text(item.uploader) or "",
+		channel_url = text(item.channel_url),
 		duration = tonumber(item.duration) or 0,
 		id = text(item.id) or "",
 		upload_date = text(item.upload_date) or text(item.release_date),

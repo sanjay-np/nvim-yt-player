@@ -150,7 +150,7 @@ function M.render(hub, width, height, cover)
 		for _, item in ipairs(queue) do total = total + state_mod.track_duration(item) end
 		local summary = #queue .. " TRACKS" .. (total > 0 and " · " .. utils.format_time(total) or "")
 		body(layout.rule(content_width, "PLAYBACK QUEUE", summary), "YtPlayerFrame")
-		if hints then body(layout.inset("Enter Play   P Next   J/K Move   dd Remove   S Shuffle   W Save all", content_width), "YtPlayerKeyHint") end
+		if hints then body(layout.inset("Enter Play  P Next  J/K Move  dd Remove  u Undo  S Shuffle  W Save", content_width), "YtPlayerKeyHint") end
 		local inner = math.max(1, content_width - 4)
 		body(layout.inset(layout.track_columns(nil, "TITLE", "ARTIST", "TIME", inner), content_width), "YtPlayerMuted")
 		if #queue == 0 then
@@ -230,7 +230,8 @@ function M.render(hub, width, height, cover)
 			body(visualizer.next_frame(visualizer.current_style, state.playing), "YtPlayerActive")
 		end
 		local repeat_mode = state_mod.repeat_mode(state)
-		local telemetry = string.format("%s  ·  %.2fx", state.muted and "Muted" or string.format("Vol %d%%", state.volume or 100), state.speed or 1)
+		local volume = state.muted and "Muted" or string.format("Vol %d%%", state.volume or 100)
+		local telemetry = string.format("%s  ·  %.2fx", volume .. (state.even_volume and " even" or ""), state.speed or 1)
 		if width >= 64 then telemetry = telemetry .. "  ·  Radio " .. (state.radio_enabled and "on" or "off") .. "  ·  Repeat " .. repeat_mode end
 		local sleep = require("yt-player.sleep").status_text()
 		if sleep then telemetry = telemetry .. "  ·  " .. sleep end
@@ -251,15 +252,22 @@ function M.render(hub, width, height, cover)
 		-- Reserve three lines for the child search input and its border.
 		add(); add(); add()
 		local status, group = "Search for something you want to hear.", "YtPlayerMuted"
+		local channel = hub.search_channel
+		local subject = "“" .. (channel and (channel.name or "this channel"):gsub(" %- Topic$", "") or hub.search_query) .. "”"
 		if hub.search_loading or hub.search_loading_more then
 			local frames = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
 			hub.spinner_idx = hub.spinner_idx % #frames + 1
-			status = frames[hub.spinner_idx] .. (hub.search_loading and " Searching for “" or " Loading more for “") .. hub.search_query .. "”…"
+			local action = hub.search_loading and " Searching for " or " Loading more for "
+			if channel then action = hub.search_loading and " Loading videos from " or " Loading more from " end
+			status = frames[hub.spinner_idx] .. action .. subject .. "…"
+			if channel and not channel.url then status = frames[hub.spinner_idx] .. " Looking for the channel…" end
 			group = "YtPlayerWarning"
 		elseif hub.search_error then
 			status, group = hub.search_error, "YtPlayerError"
 		elseif #hub.search_results > 0 then
-			status, group = #hub.search_results .. " results for “" .. hub.search_query .. "”", "YtPlayerAccent"
+			status, group = #hub.search_results .. (channel and " videos from " or " results for ") .. subject, "YtPlayerAccent"
+		elseif channel then
+			status = "No videos found on this channel."
 		elseif hub.search_query ~= "" then
 			status = "No results. Try a different artist or track name."
 		end
@@ -268,7 +276,7 @@ function M.render(hub, width, height, cover)
 		if #hub.search_results > 0 then
 			local split = width >= 96 and height >= 18
 			local shortcuts = not split and "Enter PLAY · a QUEUE · s SAVE" or nil
-			if boxed then body(layout.rule(content_width, "SEARCH RESULTS", shortcuts), "YtPlayerFrame")
+			if boxed then body(layout.rule(content_width, channel and "CHANNEL VIDEOS" or "SEARCH RESULTS", shortcuts), "YtPlayerFrame")
 			elseif height >= 14 then divider() end
 			local inner = boxed and content_width - 4 or content_width
 			local left_width = split and math.floor((inner - 3) * 0.58) or inner

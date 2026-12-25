@@ -46,6 +46,7 @@ All commands live under |:YT| with tab completion.
 :YT next                             Next track.
 :YT prev                             Previous track.
 :YT mute                             Toggle mute.
+:YT even_volume [on|off|toggle]      Play all tracks equally loud, or not.
 :YT seek <seconds|MM:SS>             Seek to an absolute position.
 :YT seek_rel <±seconds>              Seek relative to the current position.
 :YT chapter [next|prev|N]            Change chapter, or choose from a list.
@@ -59,6 +60,7 @@ All commands live under |:YT| with tab completion.
 :YT player                           Toggle the docked sidebar panel.
 :YT mini                             Toggle the floating Mini HUD.
 :YT search [query]                   Open the Search tab, optionally searching.
+:YT channel                          More from the current track's channel.
 :YT queue <url or query>             Append a track to the active queue.
 :YT play_next <url or query>         Play it right after the current track.
 :YT queue_save [name]                Save the queue as a playlist, adding only new
@@ -67,10 +69,20 @@ All commands live under |:YT| with tab completion.
 :YT queue_playlist <url>             Import an entire YouTube playlist.
 :YT playlists [name]                 Open Playlists, selecting |name| if given.
 :YT history                          Open the History tab.
-:YT history clear                    Clear saved play history.
-:YT history_clear                    Clear saved play history.
-:YT resume                           Restore the saved session.
+:YT history clear                    Clear saved play history, including your
+                                     place in long tracks.
+:YT history_clear                    The same.
+:YT resume                           Restore the last session (see below).
 :YT sleep [duration|cancel]          Pause after a delay (see below).
+
+                                                        *:YT-resume*
+:YT resume brings back the last queue, position, volume, speed and repeat
+mode. Changes to the queue are saved within about 5 seconds, the position
+about every 30 seconds, so this also works after a crash.
+
+While something is playing, it switches to the queue saved before the current
+mpv started. Run it again to switch back. A queue that has played to its end
+starts from its first track.
 
                                                         *:YT-sleep*
 :YT sleep accepts minutes alone or suffixed parts:
@@ -106,19 +118,25 @@ Inside the Hub window (`:YT`):
 `n` / `b`           Next / previous track.
 `+` / `-`           Volume up / down by 5%.
 `m`                 Toggle mute.
+`e`                 Toggle even volume.
 `>` / `<`           Speed up / down by 0.25x.
 `h` / `l`           Seek 5s (on Playlists: switch pane).
+`0`                 Start the track over.
 `[` / `]`           Previous / next chapter.
 `c`                 Choose a chapter from a list.
 `/` or `i`          Focus the YouTube search input.
 `a` / `A` / `<C-a>` Contextual queue (or save active queue track).
 `P`                 Play selected track or playlist after the current track.
 `s`                 Save selected track to a local playlist.
+`C`                 List more videos from the selected track's channel, newest
+                    first, in the Search tab.
 `W`                 Save the whole queue as a playlist (Deck and Queue tabs).
-`dd`                Remove queue item / delete playlist.
-`J` / `K`           Move selected queue track down / up.
+`dd`                Remove queue or playlist track / delete playlist.
+`u`                 Undo `dd`, one removal at a time: for the queue on Deck
+                    and Queue, for playlists on Playlists.
+`J` / `K`           Move selected queue or playlist track down / up.
 `S`                 Shuffle the queue.
-`L`                 Load more search results.
+`L`                 Load more search results or channel videos.
 `N`                 Create a new playlist (Playlists tab).
 `r`                 Toggle radio (on Playlists: rename playlist).
 `R`                 Cycle repeat: Track -> Queue -> Off.
@@ -136,6 +154,7 @@ Inside `:YT mini` or `:YT player`:
 `n` / `b`           Next / previous track.
 `+` / `-`           Volume up / down by 5%.
 `m`                 Toggle mute.
+`e`                 Toggle even volume.
 `>` / `<`           Speed up / down by 0.25x.
 `l` / `h`           Seek forward / backward 5s.
 `L` / `H`           Seek forward / backward 30s.
@@ -183,6 +202,9 @@ require("yt-player").setup({
   radio = { enabled = true, limit = 5 },
   youtube = { player_client = "", cookies_from_browser = "" },
   keep_playing = false,
+  remember_position = 20,
+  prefetch = true,
+  even_volume = false,
   sponsorblock = false,
   sleep = { action = "pause" },
   ui = {
@@ -217,7 +239,34 @@ require("yt-player").setup({
   one connects to it again. mpv exits by itself at the end of the queue; radio
   can't extend the queue while no Neovim is open. A running sleep timer still
   fires. If playback is paused or stopped when the last Neovim closes, mpv
-  quits as usual.
+  quits as usual. While no Neovim is open, neither the history nor your place
+  in long tracks is updated.
+
+                                              *yt-player-remember-position*
+`remember_position` ~
+  Continue tracks of at least this many minutes (default 20) where you left
+  them, however you play them again. `0` in the Hub or `:YT seek 0` starts
+  over. Once you reach the last minute, the track starts from the beginning
+  next time. The first minute doesn't change your place. A link to a certain
+  moment starts there. The places in the last 200 tracks are kept;
+  `:YT history clear` forgets them. Set to `false` to turn this off.
+
+                                                       *yt-player-prefetch*
+`prefetch` ~
+  mpv asks yt-dlp for a track only when it is due, which means several seconds
+  of silence. With `true` (default), the next track is looked up about 5
+  seconds after the current one starts, and usually starts in under a second.
+  This works for YouTube links, and also while no Neovim is open. If your own
+  mpv configuration sets a ytdl_path, it is left alone and nothing is looked
+  up early. `false` turns this off the next time mpv starts.
+
+                                                    *yt-player-even-volume*
+`even_volume` ~
+  Set to `true` to play quiet and loud tracks equally loud, at about the level
+  YouTube aims for (-14 LUFS). Quiet and loud parts within a song stay apart.
+  Off by default. `:YT even_volume` or `e` changes it while you listen, for
+  every Neovim sharing the player. Needs an mpv whose FFmpeg has the loudnorm
+  filter. Without it, you get a message and tracks play as usual.
 
 `sleep.action` ~
   "pause" (default) pauses playback when the sleep timer fires; "stop" stops

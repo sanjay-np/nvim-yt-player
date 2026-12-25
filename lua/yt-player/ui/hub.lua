@@ -20,10 +20,12 @@ M.active_tab = 1 -- 1: Deck, 2: Search, 3: Queue, 4: Playlists, 5: History
 M.search_prompt_win = nil
 M.search_prompt_buf = nil
 M.search_query = ""
+M.search_channel = nil -- { name, url } while the Search tab lists a channel's videos
 M.search_results = {}
 M.search_loading = false
 M.search_loading_more = false
 M.search_has_more = true
+M.search_offset = 0 -- results requested so far
 M.search_error = nil
 M.search_selected_idx = 1
 M.spinner_idx = 1
@@ -57,7 +59,9 @@ local TABS = {
 function M.stop_search_job()
 	local handle = M.search_handle
 	M.search_handle = nil
-	if handle then
+	if type(handle) == "number" then
+		pcall(vim.fn.jobstop, handle)
+	elseif handle then
 		pcall(function()
 			if not handle:is_closing() then
 				handle:kill(15)
@@ -66,22 +70,11 @@ function M.stop_search_job()
 	end
 end
 
---- Execute a YouTube search within the Hub
----@param query string
+--- Load the first or next results of what the Search tab lists.
 ---@param append boolean|nil
-function M.run_search(query, append)
-	query = vim.trim(query or "")
-	if query == "" then
-		return
-	end
-
-	M.search_query = query
-	if not append then M.search_draft = query end
+local function load_results(append)
 	M.search_generation = M.search_generation + 1
 	local generation = M.search_generation
-	if not append and M.search_prompt_buf and vim.api.nvim_buf_is_valid(M.search_prompt_buf) then
-		vim.api.nvim_buf_set_lines(M.search_prompt_buf, 0, -1, false, { query })
-	end
 	M.search_error = nil
 	if not append then
 		M.search_results = {}
@@ -94,16 +87,17 @@ function M.run_search(query, append)
 	end
 	M.refresh()
 
-	local offset = append and #M.search_results or 0
+	local offset = append and M.search_offset or 0
 	local limit = math.max(1, tonumber(require("yt-player").config.search.limit) or 10)
 	local search_mod = require("yt-player.search")
 	-- The generation check drops a superseded search's results; also stop its
 	-- yt-dlp so repeated searches don't leave processes running.
 	M.stop_search_job()
-	M.search_handle = search_mod.search(query, limit, offset, function(results, err)
+	local function on_results(results, err)
 		vim.schedule(function()
 			if generation ~= M.search_generation then return end
 			results = results or {}
+			M.search_offset = offset + #results
 			M.search_loading = false
 			M.search_loading_more = false
 
@@ -117,8 +111,11 @@ function M.run_search(query, append)
 					if #results == 0 then
 						M.search_has_more = false
 					else
+						-- YouTube may have reordered the results in the meantime.
+						local listed = {}
+						for _, item in ipairs(M.search_results) do listed[item.url] = true end
 						for _, item in ipairs(results) do
-							table.insert(M.search_results, item)
+							if not listed[item.url] then table.insert(M.search_results, item) end
 						end
 						if #results < limit then
 							M.search_has_more = false
@@ -131,7 +128,27 @@ function M.run_search(query, append)
 			end
 			M.refresh()
 		end)
-	end)
+	end
+	if M.search_channel then
+		M.search_handle = search_mod.channel_videos(M.search_channel, limit, offset, on_results)
+	else
+		M.search_handle = search_mod.search(M.search_query, limit, offset, on_results)
+	end
+end
+
+--- Execute a YouTube search within the Hub
+---@param query string
+function M.run_search(query)
+	query = vim.trim(query or "")
+	if query == "" then
+		return
+	end
+
+	M.search_query, M.search_draft, M.search_channel = query, query, nil
+	if M.search_prompt_buf and vim.api.nvim_buf_is_valid(M.search_prompt_buf) then
+		vim.api.nvim_buf_set_lines(M.search_prompt_buf, 0, -1, false, { query })
+	end
+	load_results()
 end
 
 --- Load more search results (pagination) in the Hub search tab
@@ -142,21 +159,21 @@ function M.load_more_search()
 	if M.search_loading or M.search_loading_more then
 		return
 	end
-	if M.search_query == "" or #M.search_results == 0 then
+	if #M.search_results == 0 then
 		return
 	end
 	if not M.search_has_more then
 		vim.notify("YT Player: No more results available", vim.log.levels.INFO)
 		return
 	end
-	M.run_search(M.search_query, true)
+	load_results(true)
 end
 
 --- Reset search state (used when opening a fresh search)
 function M.reset_search()
 	M.search_generation = M.search_generation + 1
 	M.search_draft = ""
-	M.search_query = ""
+	M.search_query, M.search_channel = "", nil
 	M.search_results = {}
 	M.search_error = nil
 	M.search_selected_idx = 1
@@ -396,6 +413,13 @@ function M.select(index)
 	M.refresh()
 end
 
+--- Select an item, dropping a filter that hides it.
+local function reveal(key, index)
+	set_index(key, index)
+	local visible = M.visible(key, list_items(key))
+	if visible and not vim.tbl_contains(visible, index) then M.filters[key] = nil end
+end
+
 local function close_filter_prompt()
 	if M.filter_prompt then M.filter_prompt.close(true, false) end
 end
@@ -438,9 +462,42 @@ function M.switch_tab(index)
 	if index == 2 then M.ensure_search_prompt(true) end
 end
 
+--- List more videos from the channel of a track in the Search tab.
+---@param item table { url|filename: string, channel_url?: string }
+function M.show_channel(item)
+	if not item.channel_url and not utils.extract_video_id(item.url or item.filename or "") then
+		vim.notify("YT Player: This track is not from a YouTube channel", vim.log.levels.WARN)
+		return
+	end
+	if not M.win_id or not vim.api.nvim_win_is_valid(M.win_id) or not window.is_visible(M.win_id) then M.open(1) end
+	close_filter_prompt()
+	M.stop_search_job()
+	M.search_generation = M.search_generation + 1
+	local generation = M.search_generation
+	-- Shown while the channel is looked up; that is only needed for tracks that
+	-- don't come from a search.
+	M.search_channel, M.search_results, M.search_selected_idx = {}, {}, 1
+	M.search_error, M.search_loading, M.search_loading_more = nil, true, false
+	M.active_tab = 2
+	vim.api.nvim_set_current_win(M.win_id)
+	M.refresh()
+	local job = require("yt-player.search").find_channel(item, function(channel)
+		if generation ~= M.search_generation then return end
+		M.search_handle = nil
+		if channel then
+			M.search_channel = channel
+			load_results()
+		else
+			M.search_loading, M.search_error = false, "Could not find the channel of this track."
+			M.refresh()
+		end
+	end)
+	if job then M.search_handle = job end
+end
+
 local hints = {
 	" [Space] Pause  [/] Search  [Enter] Play  [?] Help  [q] Close ",
-	" [Enter] Play  [P] Next  [a] Queue  [s] Save  [L] More  [?] Help ",
+	" [Enter] Play  [P] Next  [C] Channel  [L] More  [?] Help ",
 	" [Enter] Play  [P] Next  [dd] Remove  [f] Filter  [?] Help ",
 	" [Tab] Pane  [Enter] Play  [P] Next  [f] Filter  [?] Help ",
 	" [Enter] Replay  [P] Next  [a] Queue  [f] Filter  [?] Help ",
@@ -533,7 +590,8 @@ function M.show_help()
 		"  n / b                   Next / previous track",
 		"  h/l                     Seek 5s (playlist pane: switch pane)",
 		"  [ / ] / c               Previous / next / all chapters",
-		"  +/- / m                 Adjust volume / mute",
+		"  0                       Start the track over",
+		"  +/- / m / e             Adjust volume / mute / even volume",
 		"  < / >                   Adjust playback speed",
 		"  r / R / v               Radio / cycle repeat / visualizer",
 		"",
@@ -542,9 +600,11 @@ function M.show_help()
 		"  a                       Queue selection (Deck/Queue: save)",
 		"  P                       Play selected track / playlist next",
 		"  s                       Save selected track to a playlist",
+		"  C                       More from this track's channel",
 		"  W                       Save the whole queue as a playlist",
 		"  dd                      Remove queue / playlist selection",
-		"  J/K / S                 Move queue track / shuffle queue",
+		"  u                       Undo removing",
+		"  J/K / S                 Move queue or playlist track / shuffle",
 		"  L                       Load more search results",
 		"  N / r                   Create / rename a playlist",
 		"",
@@ -630,6 +690,11 @@ local function setup_hub_keymaps()
 	end
 	vim.keymap.set("n", "p", playback({ "cycle", "pause" }), o)
 	vim.keymap.set("n", "m", playback({ "cycle", "mute" }), o)
+	vim.keymap.set("n", "0", playback({ "seek", 0, "absolute" }), o)
+	vim.keymap.set("n", "e", function()
+		require("yt-player.even_volume").toggle()
+		vim.defer_fn(M.refresh, 150)
+	end, o)
 	vim.keymap.set("n", ">", playback({ "add", "speed", 0.25 }), o)
 	vim.keymap.set("n", "<", playback({ "add", "speed", -0.25 }), o)
 	for _, pair in ipairs({ { "h", -5, 1 }, { "l", 5, 2 } }) do
@@ -652,6 +717,11 @@ local function setup_hub_keymaps()
 			local playlists = require("yt-player.playlists")
 			playlists.prompt_save(playlists.describe(item))
 		end
+	end, o)
+
+	vim.keymap.set("n", "C", function()
+		local _, item = get_selected_index()
+		if type(item) == "table" then M.show_channel(item) end
 	end, o)
 
 	-- Essential Playback Controls
@@ -830,44 +900,68 @@ local function setup_hub_keymaps()
 		if M.active_tab == 1 or M.active_tab == 3 then
 			local idx, item = get_selected_index()
 			if item then
-				require("yt-player.mpv").send_command({ "playlist-remove", idx - 1 })
-				vim.defer_fn(M.refresh, 200)
+				require("yt-player").remove(idx)
+				M.refresh()
 			end
 		elseif M.active_tab == 4 then
 			local _, item, parent_pl = get_selected_index()
 			if M.playlist_col == 1 and item and type(item) == "string" then
 				vim.ui.select({ "Cancel", "Delete playlist" }, { prompt = "Delete “" .. item .. "”?" }, function(choice)
-					if choice == "Delete playlist" then
-						require("yt-player.playlists").remove_something(item)
+					if choice == "Delete playlist" and require("yt-player.playlists").remove_something(item) then
+						-- The next playlist takes its place in the list.
+						M.selected_pl_track_idx, M.filters.tracks = 1, nil
 						M.refresh()
+						vim.cmd("redraw") -- below the question, the message would need an Enter
+						vim.notify(string.format("YT Player: Deleted '%s'. Press u to undo", item), vim.log.levels.INFO)
 					end
 				end)
 			elseif M.playlist_col == 2 and item and parent_pl then
 				if require("yt-player.playlists").remove_something(parent_pl, item.url) then
-					vim.notify("YT Player: Removed track from playlist", vim.log.levels.INFO)
+					vim.notify("YT Player: Removed track from playlist. Press u to undo", vim.log.levels.INFO)
 				end
 				vim.defer_fn(M.refresh, 150)
 			end
 		end
 	end, o)
 
-	-- Keep the moved track selected after mpv updates its queue.
+	-- Undo what dd did on this tab.
+	vim.keymap.set("n", "u", function()
+		if M.active_tab == 1 or M.active_tab == 3 then
+			local index = require("yt-player").undo_remove()
+			if index then reveal(M.active_tab, index) end
+		elseif M.active_tab == 4 then
+			local name, index = require("yt-player.playlists").undo_remove()
+			if not name then return end
+			M.refresh() -- lists a restored playlist again
+			reveal("names", vim.fn.index(M.playlist_names, name) + 1)
+			M.playlist_col = index and 2 or 1
+			if index then reveal("tracks", index)
+			else M.selected_pl_track_idx, M.filters.tracks = 1, nil end
+		end
+		M.refresh()
+	end, o)
+
+	-- Keep the moved track selected, for the queue until mpv has updated it.
 	for _, pair in ipairs({ { "J", 1 }, { "K", -1 } }) do
 		vim.keymap.set("n", pair[1], function()
-			if M.active_tab ~= 1 and M.active_tab ~= 3 then return end
-			if M.filters[M.active_tab] then
+			local key = M.list_key()
+			if key ~= 1 and key ~= 3 and key ~= "tracks" then return end
+			if M.filters[key] then
 				-- The neighbours a track would trade places with are hidden.
 				vim.notify("YT Player: Clear the filter to move tracks", vim.log.levels.INFO)
 				return
 			end
-			local index, item = get_selected_index()
+			local index, item, playlist = get_selected_index()
 			local target = index + pair[2]
-			if item and target >= 1 and target <= item_count() then
-				local tab = M.active_tab
-				require("yt-player.mpv").send_command({ "playlist-move", index - 1, pair[2] > 0 and index + 1 or index - 2 })
-				M.selection[tab] = target
-				vim.defer_fn(M.refresh, 150)
+			if not item or target < 1 or target > item_count() then return end
+			if key == "tracks" then
+				if require("yt-player.playlists").move_track(playlist, index, pair[2], item.url) then set_index(key, target) end
+				M.refresh()
+				return
 			end
+			require("yt-player.mpv").send_command({ "playlist-move", index - 1, pair[2] > 0 and index + 1 or index - 2 })
+			set_index(key, target)
+			vim.defer_fn(M.refresh, 150)
 		end, o)
 	end
 
@@ -908,6 +1002,7 @@ local function setup_hub_keymaps()
 						lists[vim.trim(input)] = lists[pl_name]
 						lists[pl_name] = nil
 						if save_playlists(lists, vim.trim(input)) then
+							pl_mod.renamed(pl_name, vim.trim(input))
 							vim.notify(string.format("YT Player: Renamed to '%s'", vim.trim(input)), vim.log.levels.INFO)
 						end
 					end

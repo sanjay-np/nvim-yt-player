@@ -57,6 +57,16 @@ M.config = {
 		cookies_from_browser = "",
 	},
 
+	-- Continue tracks of at least this many minutes where you left them. Set to
+	-- false to always start at the beginning.
+	remember_position = 20,
+
+	-- Look up the next track while the current one plays, for a shorter gap. Set to
+	-- false to look it up only when it is due.
+	prefetch = true,
+
+	even_volume = false, -- Set to true to play quiet and loud tracks equally loud
+
 	keep_playing = false, -- Set to true to keep the music on after the last Neovim closes
 
 	sponsorblock = false, -- Set to true to enable auto-skipping
@@ -213,6 +223,58 @@ function M.play_next(items)
 		end
 	end
 	return queued
+end
+
+-- Tracks removed from the queue, newest last.
+local removed = {}
+
+--- Remove a track from the queue; undo_remove() brings it back.
+---@param index number
+---@return boolean removed
+function M.remove(index)
+	local state = require("yt-player.state").current
+	local queue = vim.list_slice(state.playlist or {})
+	local item, current = queue[index], (state.playlist_pos or 0) + 1
+	if not item or not require("yt-player.mpv").send_command({ "playlist-remove", index - 1 }) then return false end
+	table.insert(removed, { item = item, index = index, position = index == current and state.position or nil })
+	-- mpv reports the new queue a moment later. The next removal can come sooner.
+	table.remove(queue, index)
+	state.playlist = queue
+	if index < current then state.playlist_pos = current - 2
+	elseif index == current and index > #queue then state.playlist_pos = -1 end
+	return true
+end
+
+--- Put the track removed last back where it was, without interrupting another.
+---@return number|nil index  where it is now
+function M.undo_remove()
+	local mpv, state_mod = require("yt-player.mpv"), require("yt-player.state")
+	local state, entry = state_mod.current, removed[#removed]
+	if not entry then
+		vim.notify("YT Control: Nothing to undo", vim.log.levels.INFO)
+		return
+	end
+	local queue = vim.list_slice(state.playlist or {})
+	local url, title, count = entry.item.filename, entry.item.title, #queue
+	local index = math.min(entry.index, count + 1)
+	if entry.position and (state.playlist_pos or 0) < 0 then
+		-- It was playing and nothing took its place, so go on from there.
+		mpv.load_with_seek(url, "append-play", entry.position)
+	elseif not mpv.send_command({ "loadfile", url, "append" }) then
+		return
+	end
+	if index <= count then mpv.send_command({ "playlist-move", count, index - 1 }) end
+	table.remove(removed)
+	state_mod.remember({ url = url, title = title })
+	table.insert(queue, index, { filename = url, title = title })
+	state.playlist = queue
+	if (state.playlist_pos or 0) >= index - 1 then state.playlist_pos = state.playlist_pos + 1 end
+	return index
+end
+
+--- The queue was replaced, so its removed tracks have no place to go back to.
+function M.forget_removed()
+	removed = {}
 end
 
 -- The statusline helpers run on every redraw, possibly before setup() (e.g.

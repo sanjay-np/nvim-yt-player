@@ -89,9 +89,9 @@ local function run()
 		check(vim.tbl_contains(args, "--idle=yes"), "mpv would exit without a URL")
 		check(vim.tbl_contains(args, "--volume-max=100"), "Volume keys can go past 100")
 		mpv.mpv_job_id = nil
-		-- Otherwise `:YT stop` and the end of the queue would quit mpv.
+		-- A track queued right after it could start before one on the command line.
 		check(mpv.start("https://youtu.be/aaaaaaaaaaa") and vim.tbl_contains(args, "--idle=yes")
-			and args[#args] == "https://youtu.be/aaaaaaaaaaa", "mpv started with a URL would exit when it stops")
+			and not table.concat(args, " "):find("aaaaaaaaaaa", 1, true), "First track is on mpv's command line")
 		mpv.mpv_job_id = nil
 		yt.config.youtube.player_client = "android,tv_simply"
 		check(mpv.start() and vim.tbl_contains(args, prefix .. "android,tv_simply"), "Lost configured playback clients")
@@ -246,6 +246,54 @@ local function run()
 			return result, kept
 		end
 
+		-- The first track goes out before those queued while mpv was starting, and
+		-- after mpv was asked to report why a track fails.
+		do
+			local jobstart, executable = vim.fn.jobstart, vim.fn.executable
+			vim.fn.executable = function() return 1 end
+			vim.fn.jobstart = function(command, opts)
+				if command[3] ~= "--af=help" then open_player(); return 9003 end
+				opts.on_stdout(0, { "loudnorm" })
+				opts.on_exit(0, 0)
+				return 9004
+			end
+			state.current.even_volume = true
+			for _, first in ipairs({ "u-first", "u-again" }) do
+				mpv.shutting_down = false
+				os.remove(mpv.ipc_socket_path)
+				check(mpv.load_url(first) and not mpv.is_external_client, "Did not start a player")
+				check(yt.queue({ url = "u-second" }, true) and yt.queue({ url = "u-third" }, true), "Could not queue while mpv starts")
+				check(vim.wait(3000, function() return vim.tbl_contains(names(), "loadfile u-third append-play") end, 5), "Tracks were not queued")
+				local order, position = {}, {}
+				for index, name in ipairs(names()) do
+					position[name] = index
+					if name:find("^loadfile") then table.insert(order, name) end
+				end
+				check(vim.deep_equal(order, { "loadfile " .. first .. " append-play", "loadfile u-second append-play", "loadfile u-third append-play" }),
+					"Wrong track plays first: " .. vim.inspect(order))
+				check(position["request_log_messages error"] < position[order[1]], "A failing first track has no reason")
+				local filter
+				for name, index in pairs(position) do filter = name:find("^af add") and index or filter end
+				check(filter and filter < position[order[1]], "The first track starts without even volume")
+				check(state.current.title == "Loading...", "The first track is not shown while it loads")
+				-- It fails before mpv has reported its queue.
+				notes = {}
+				mpv._handle_ipc_message(vim.json.encode({ event = "log-message", prefix = "ytdl_hook", level = "error", text = "ERROR: Gone\n" }))
+				mpv._handle_ipc_message(vim.json.encode({ event = "end-file", reason = "error", playlist_entry_id = 1 }))
+				check(#notes == 1 and notes[1]:find(first, 1, true) and notes[1]:find("Gone", 1, true), "Missed a failing first track: " .. vim.inspect(notes))
+				leave()
+			end
+			vim.fn.jobstart, vim.fn.executable = jobstart, executable
+			-- A player that takes over later must not get this track again.
+			attach()
+			check(not table.concat(names(), " "):find("loadfile", 1, true), "Attaching loaded a track")
+			check(not table.concat(names(), " "):find("af add", 1, true), "Attaching changed another Neovim's player")
+			leave()
+			state.current.even_volume = false
+			package.loaded["yt-player.even_volume"] = nil
+			notes = {}
+		end
+
 		attach()
 		check(names()[1] == "set_property idle yes", "Attaching did not stop mpv from exiting after the queue: " .. names()[1])
 		event("pause", false)
@@ -342,8 +390,20 @@ local function run()
 		check(state.current.playlist_meta["u-kept"] == "Kept title" and state.current.artist_map["u-kept"] == "Artist"
 			and state.current.duration_map["u-kept"] == 12, "Reopened Neovim lost the queue's titles")
 		check(state.current.playlist_meta["u-old"] == "Newer title", "An old session replaced newer titles")
+		local path = vim.fn.stdpath("data") .. "/yt-player-session.json"
+		state.current.playlist, state.current.playlist_pos = { { filename = "u-kept" } }, 0
+		session._check()
+		check((utils.read_json_file(path, {}).playlist or {})[1], "Connecting did not start saving the queue")
+		local unwatch, stopped = session.unwatch, false
+		session.unwatch = function() stopped = true; unwatch() end
 		leave()
-		os.remove(vim.fn.stdpath("data") .. "/yt-player-session.json")
+		session.unwatch = unwatch
+		check(stopped, "The timer runs on without a player")
+		os.remove(path)
+		state.current.playlist = { { filename = "u-kept" } }
+		session._check()
+		check(vim.fn.filereadable(path) == 0, "Disconnecting did not stop saving the queue")
+		state.current.playlist = {}
 		check(pcall(session.recall), "Attaching without a saved session failed")
 		sleep.stop()
 		state.current.playlist_meta, state.current.artist_map, state.current.duration_map = {}, {}, {}
@@ -431,32 +491,6 @@ local function run()
 			event({ event = "end-file", reason = reason, playlist_entry_id = 1 })
 		end
 		check(#notes == 0, "A normal end of file was reported as a failure: " .. vim.inspect(notes))
-		mpv._cleanup_ipc()
-		mpv.ipc_connected = true
-	end
-
-	-- mpv can reject its command-line URL before IPC connects, so the failure
-	-- event is never seen: it is simply idle already.
-	do
-		local running, connect = mpv.is_running, mpv._connect_ipc_with_retry
-		local executable, jobstart = vim.fn.executable, vim.fn.jobstart
-		mpv.is_running = function() return mpv.mpv_job_id ~= nil end
-		mpv._connect_ipc_with_retry = function() end
-		vim.fn.executable = function() return 1 end
-		vim.fn.jobstart = function() return 9002 end
-		notes = {}
-		check(mpv.start("https://youtu.be/ccccccccccc"), "Could not start player for the startup failure test")
-		event({ event = "property-change", name = "idle-active", data = true })
-		event({ event = "property-change", name = "idle-active", data = true })
-		check(#notes == 1 and notes[1]:find("ccccccccccc", 1, true), "Missed a failure during startup: " .. vim.inspect(notes))
-		mpv.mpv_job_id = nil
-		mpv.start("https://youtu.be/ddddddddddd")
-		event({ event = "property-change", name = "idle-active", data = false })
-		event({ event = "property-change", name = "idle-active", data = true })
-		check(#notes == 1, "A track that started was reported as a startup failure")
-		mpv.mpv_job_id = nil
-		mpv.is_running, mpv._connect_ipc_with_retry = running, connect
-		vim.fn.executable, vim.fn.jobstart = executable, jobstart
 		mpv._cleanup_ipc()
 		mpv.ipc_connected = true
 	end
@@ -1105,6 +1139,1083 @@ local function run()
 		check(known("u-import") == 14, "Resumed session lost track lengths")
 		playlists.remove_something("Lengths")
 		state.set_connected(false)
+	end
+
+	-- The queue is saved while it plays, without losing the one `:YT resume` is
+	-- meant to bring back or the place in a track that can't be loaded.
+	do
+		local uv = vim.uv or vim.loop
+		local session = require("yt-player.session")
+		local path = vim.fn.stdpath("data") .. "/yt-player-session.json"
+		local previous = vim.fn.stdpath("data") .. "/yt-player-session-previous.json"
+		local player_id, player = mpv.player_id, "player 1"
+
+		-- A new player gets a new socket file, even at the same path.
+		local socket = mpv.ipc_socket_path
+		mpv.ipc_socket_path = root .. "/identity"
+		check(mpv.player_id() == nil, "Identified a player that isn't there")
+		vim.fn.writefile({}, mpv.ipc_socket_path)
+		uv.fs_utime(mpv.ipc_socket_path, 1000, 1000)
+		local first = mpv.player_id()
+		check(first and first == mpv.player_id(), "The same player changed its identity")
+		uv.fs_utime(mpv.ipc_socket_path, 2000, 2000)
+		check(mpv.player_id() ~= first, "A new player looks like the last one")
+		mpv.ipc_socket_path = socket
+		mpv.player_id = function() return player end
+
+		local function saved(file) return utils.read_json_file(file or path, {}) end
+		local function urls(data)
+			return table.concat(vim.tbl_map(function(item) return item.filename end, data.playlist or {}), " ")
+		end
+		local function play(list, pos, position)
+			state.current.playlist = vim.tbl_map(function(url) return { filename = url } end, list)
+			state.current.playlist_pos, state.current.position = pos, position
+		end
+		local function resumed()
+			sent = {}
+			session.restore()
+			local loaded = {}
+			for _, command in ipairs(sent) do
+				if command[1] == "loadfile" then table.insert(loaded, command[2]) end
+			end
+			return table.concat(loaded, " ")
+		end
+		local function settle() -- the resumed track has loaded
+			event({ request_id = last_request, error = "success", data = { playlist_entry_id = 70 } })
+			event({ event = "start-file", playlist_entry_id = 70 })
+			event({ event = "file-loaded" })
+		end
+		os.remove(path)
+		state.set_connected(true)
+		mpv.load_url("https://youtu.be/ddddddddddd") -- no failures or seeks left from before
+		state.current.playlist_meta = { a = "Title A", gone = "Left the queue" }
+		state.current.artist_map, state.current.duration_map = {}, { a = 10 }
+
+		session._check()
+		check(vim.fn.filereadable(path) == 0, "Saved without a connection to watch")
+		session.watch()
+		play({ "a", "b" }, 1, 42)
+		session._check()
+		check(urls(saved()) == "a b" and saved().playlist_pos == 1 and saved().position == 42, "A new queue was not saved")
+		check(saved().playlist_meta.a == "Title A" and saved().playlist_meta.gone == nil, "Kept titles of tracks that left the queue")
+
+		-- The position alone is saved less often, and once for all Neovims.
+		state.current.position = 50
+		session._check()
+		check(saved().position == 42, "Saved the position on every check")
+		uv.fs_utime(path, os.time() - 31, os.time() - 31)
+		session._check()
+		check(saved().position == 50, "Position was not saved after a while")
+		uv.fs_utime(path, os.time() - 31, os.time() - 31)
+		session._check()
+		check(os.time() - uv.fs_stat(path).mtime.sec > 20, "Saved again while paused")
+		state.current.speed = 1.5
+		session._check()
+		check(saved().speed == 1.5, "A changed setting was not saved")
+		state.current.speed = 1
+
+		-- Another Neovim knows other titles.
+		state.current.playlist_meta, state.current.duration_map = { b = "Title B" }, {}
+		play({ "a", "b", "c" }, 1, 60)
+		session._check()
+		check(saved().playlist_meta.a == "Title A" and saved().playlist_meta.b == "Title B" and saved().duration_map.a == 10,
+			"Saving dropped what another Neovim knew: " .. vim.inspect(saved()))
+
+		-- Stopping empties the queue, but it can still be resumed.
+		play({}, -1, 0)
+		session._check()
+		check(urls(saved()) == "a b c", "Stopping lost the queue")
+		check(yt.remove(1) == false, "Removed a track from an empty queue")
+		state.current.playlist = { { filename = "other" } }
+		yt.remove(1)
+		local watch, restarted = session.watch, false
+		session.watch = function() restarted = true; watch() end
+		check(resumed() == "a b c", "Could not resume the queue after stopping")
+		session.watch = watch
+		check(restarted, "The next check could save a queue that is still being loaded")
+		check(yt.undo_remove() == nil, "Undo added a track to a resumed queue")
+		settle()
+
+		-- Playing something in a new player keeps the last queue for `:YT resume`.
+		player = "player 2"
+		play({ "x" }, 0, 5)
+		session._check()
+		check(urls(saved()) == "x" and urls(saved(previous)) == "a b c", "A new player overwrote the last queue")
+		play({ "x", "y" }, 0, 6)
+		session._check()
+		check(urls(saved(previous)) == "a b c", "The last queue was only kept once")
+		state.current.position = 7
+		check(resumed() == "a b c", "Did not resume the queue from before")
+		check(vim.tbl_contains(vim.tbl_map(function(command) return command[2] end, sent), "a"), "Nothing was loaded")
+		settle()
+		check(vim.deep_equal(sent[#sent], { "seek", 60, "absolute" }), "Resumed at the wrong position")
+		play({ "a", "b", "c" }, 1, 61)
+		session._check()
+		check(resumed() == "x y" and saved().position == 7, "Resuming again did not switch back")
+		settle()
+		check(urls(saved(previous)) == "a b c" and saved(previous).position == 61, "Switching back lost the other queue")
+		play({ "x", "y" }, 0, 8)
+		session._check()
+
+		-- Before the first save of a new player, the file still holds the last queue.
+		player = "player 3"
+		play({ "z" }, 0, 1)
+		check(resumed() == "x y" and urls(saved(previous)) == "z", "Resumed the wrong queue in a new player")
+		settle()
+		-- Just attached: what plays isn't known yet, but the file belongs to it.
+		state.current.connected = false
+		play({}, 0, 0)
+		check(resumed() == "z", "Restarted the queue that is already playing")
+		state.set_connected(true)
+		settle()
+
+		-- Offline, every track fails. That must not overwrite the saved place.
+		player = "player 4"
+		os.remove(previous)
+		utils.atomic_write_json(path, { player = "player 3", playlist = { { filename = "a" }, { filename = "b" } }, playlist_pos = 1, position = 99 })
+		local function unchanged(when)
+			session._check()
+			session.save()
+			check(saved().position == 99 and saved().player == "player 3", "Lost the saved place " .. when)
+		end
+		play({}, -1, 0)
+		check(resumed() == "a b", "Did not resume")
+		play({ "a", "b" }, 1, 0)
+		unchanged("before mpv answered")
+		event({ request_id = last_request, error = "success", data = { playlist_entry_id = 81 } })
+		event({ event = "start-file", playlist_entry_id = 81 })
+		unchanged("while the track loads")
+		event({ event = "end-file", reason = "error", playlist_entry_id = 81, file_error = "loading failed" })
+		event({ event = "start-file", playlist_entry_id = 80 })
+		play({ "a", "b" }, 0, 0)
+		unchanged("after the track failed")
+		check(resumed() == "a b" and saved().position == 99, "Resuming while tracks fail went to another queue")
+		event({ request_id = last_request, error = "success", data = { playlist_entry_id = 82 } })
+		event({ event = "start-file", playlist_entry_id = 82 })
+		event({ event = "end-file", reason = "error", playlist_entry_id = 82, file_error = "loading failed" })
+		event({ event = "property-change", name = "idle-active", data = true })
+		unchanged("after every track failed")
+		-- Once a track loads, saving goes on.
+		event({ event = "start-file", playlist_entry_id = 83 })
+		event({ event = "file-loaded" })
+		play({ "a", "b" }, 0, 3)
+		session._check()
+		check(saved().position == 3 and saved().player == "player 4", "Saving did not go on after a failure")
+		-- The connection dropped: go back to this queue, not to the one before it.
+		utils.atomic_write_json(previous, { playlist = { { filename = "older" } } })
+		event({ event = "end-file", reason = "error", playlist_entry_id = 83, file_error = "loading failed" })
+		event({ event = "start-file", playlist_entry_id = 84 })
+		play({ "a", "b" }, 1, 0)
+		check(resumed() == "a b" and saved().position == 3, "Resuming after a dropped connection went to another queue")
+		settle()
+		-- A resumed track that is not the current one must not hold up saving.
+		mpv.load_with_seek("late", "append", 10)
+		event({ request_id = last_request, error = "success", data = { playlist_entry_id = 99 } })
+		check(mpv.is_settled(), "A track further down the queue blocks saving")
+
+		-- A queue that has played to its end starts over; a stopped one doesn't.
+		play({ "a", "b" }, 1, 200)
+		session.save()
+		event({ event = "end-file", reason = "stop" })
+		event({ event = "property-change", name = "idle-active", data = true })
+		check(saved().position == 200, "Stopping reset the position")
+		event({ event = "start-file", playlist_entry_id = 84 })
+		event({ event = "file-loaded" })
+		play({ "a", "b" }, 1, 200)
+		event({ event = "end-file", reason = "eof" })
+		event({ event = "property-change", name = "idle-active", data = true })
+		check(urls(saved()) == "a b" and saved().playlist_pos == 0 and saved().position == 0, "A finished queue would resume at its end")
+		event({ event = "property-change", name = "idle-active", data = false })
+
+		-- A session that is gone or unreadable falls back to the one before.
+		os.remove(path)
+		os.remove(previous)
+		play({}, -1, 0)
+		notes = {}
+		check(resumed() == "" and notes[#notes]:find("No saved session", 1, true), "Resumed without a session")
+		utils.atomic_write_json(previous, { playlist = { { filename = "older" } } })
+		vim.fn.writefile({ "not json" }, path)
+		check(resumed() == "older", "Did not fall back to the previous session")
+		session.unwatch()
+		play({ "after" }, 0, 1)
+		os.remove(path)
+		session._check()
+		check(vim.fn.filereadable(path) == 0, "Kept saving after the player was gone")
+		os.remove(previous)
+		mpv.player_id = player_id
+		state.current.playlist_meta, state.current.artist_map, state.current.duration_map = {}, {}, {}
+		state.set_connected(false)
+	end
+
+	-- dd on the queue can be undone.
+	do
+		state.set_connected(true)
+		mpv.load_url("https://youtu.be/ddddddddddd")
+		local function queue()
+			return table.concat(vim.tbl_map(function(item) return item.filename end, state.current.playlist), " ")
+		end
+		local function set_queue(pos)
+			state.current.playlist = { { filename = "a", id = 1 }, { filename = "b", id = 2, title = "Title B" }, { filename = "c", id = 3 }, { filename = "d", id = 4 } }
+			state.current.playlist_pos, state.current.position = pos, 33
+			sent = {}
+		end
+		set_queue(2)
+		local before = state.current.playlist
+		-- Faster than mpv can report the new queue.
+		check(yt.remove(2) and yt.remove(2), "Could not remove tracks")
+		check(vim.deep_equal(sent, { { "playlist-remove", 1 }, { "playlist-remove", 1 } }), "Removed the wrong tracks")
+		check(queue() == "a d" and state.current.playlist_pos == 1 and #before == 4, "Queue is stale after removing: " .. queue())
+		sent, notes = {}, {}
+		check(yt.undo_remove() == 2 and yt.undo_remove() == 2, "Undo returned the wrong place")
+		check(vim.deep_equal(sent, { { "loadfile", "c", "append" }, { "playlist-move", 2, 1 }, { "loadfile", "b", "append" }, { "playlist-move", 3, 1 } }),
+			"Undo sent the wrong commands: " .. vim.inspect(sent))
+		check(queue() == "a b c d" and state.current.playlist_pos == 3, "Undo left a stale queue: " .. queue())
+		check(utils.resolve_title({ filename = "b" }) == "Title B", "Restored track lost its title")
+		sent = {}
+		check(yt.undo_remove() == nil and #sent == 0 and notes[#notes]:find("Nothing to undo", 1, true), "Undid more than was removed")
+
+		-- The last track needs no moving, and a shorter queue takes it at its end.
+		set_queue(0)
+		yt.remove(4)
+		sent = {}
+		check(yt.undo_remove() == 4 and #sent == 1, "Undo moved the last track")
+		yt.remove(4)
+		state.current.playlist = { { filename = "a" } }
+		check(yt.undo_remove() == 2 and queue() == "a d", "Undo left a gap")
+
+		-- Another track plays on. Without one, the removed track continues.
+		set_queue(1)
+		yt.remove(2)
+		check(state.current.playlist_pos == 1, "The next track is not the current one")
+		sent = {}
+		yt.undo_remove()
+		check(sent[1][3] == "append" and state.current.playlist_pos == 2, "Undo interrupted another track")
+		set_queue(3)
+		yt.remove(4)
+		check(state.current.playlist_pos == -1, "A removed last track still counts as playing")
+		sent = {}
+		yt.undo_remove()
+		check(vim.deep_equal(sent, { { "loadfile", "d", "append-play" } }), "Undo did not continue the track: " .. vim.inspect(sent))
+		event({ request_id = last_request, error = "success", data = { playlist_entry_id = 90 } })
+		event({ event = "start-file", playlist_entry_id = 90 })
+		event({ event = "file-loaded" })
+		check(vim.deep_equal(sent[#sent], { "seek", 33, "absolute" }), "Undo lost the position")
+		set_queue(0)
+		yt.remove(3)
+		state.current.playlist_pos = -1
+		sent = {}
+		yt.undo_remove()
+		check(sent[1][3] == "append", "Undo started a track that was not playing")
+
+		-- A track from another queue has no place to go back to.
+		set_queue(0)
+		yt.remove(3)
+		mpv.load_url("https://youtu.be/eeeeeeeeeee")
+		check(yt.undo_remove() == nil, "Undo added a track to another queue")
+		set_queue(0)
+		yt.remove(3)
+		mpv._cleanup_ipc()
+		mpv.ipc_connected = true
+		check(yt.undo_remove() == nil, "Undo added a track to another player's queue")
+		set_queue(0)
+		local real_send = mpv.send_command
+		mpv.send_command = function() return false end
+		check(yt.remove(3) == false and #state.current.playlist == 4, "A track mpv kept is gone from the queue")
+		mpv.send_command = real_send
+		check(not yt.remove(9) and yt.undo_remove() == nil, "Undid something that did not happen")
+		state.set_connected(false)
+	end
+
+	-- Playlist tracks can be moved, and removals undone, with real keys and files.
+	do
+		local playlists, hub = require("yt-player.playlists"), require("yt-player.ui.hub")
+		local path = vim.fn.stdpath("data") .. "/yt-player-playlists.json"
+		local function track(name) return { title = "Song " .. name, url = "u-" .. name, duration = 60, channel = "Artist", added_at = 5 } end
+		local function write(lists) utils.atomic_write_json(path, lists) end
+		local function order(name)
+			local list = (utils.read_json_file(path, {}))[name]
+			return list and table.concat(vim.tbl_map(function(item) return item.url:sub(3) end, list), " ")
+		end
+		local function press(keys)
+			vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "mx", false)
+		end
+		local select_ui, input_ui = vim.ui.select, vim.ui.input
+		vim.ui.select = function(_, _, callback) callback("Delete playlist") end
+		vim.o.columns, vim.o.lines = 120, 36
+		repeat until not playlists.undo_remove() -- removed by earlier checks
+		write({ Alpha = { track("a"), track("b"), track("c"), track("d") }, Beta = { track("x"), track("y") }, Gamma = {} })
+		hub.open_playlists("Alpha")
+		hub.update_timer:stop()
+
+		press("J")
+		check(order("Alpha") == "a b c d" and hub.selected_pl_idx == 1, "J in the playlist pane moved something")
+		press("lJJ")
+		check(order("Alpha") == "b c a d" and hub.selected_pl_track_idx == 3, "J did not move the track down: " .. order("Alpha"))
+		press("JJJ")
+		check(order("Alpha") == "b c d a" and hub.selected_pl_track_idx == 4, "J moved a track past the end")
+		press("K")
+		check(order("Alpha") == "b c a d" and hub.selected_pl_track_idx == 3, "K did not move the track up")
+		check(vim.deep_equal(playlists.get_all().Alpha[3], track("a")), "A moved track lost its details")
+		hub.filters.tracks = "song"
+		notes = {}
+		press("K")
+		check(order("Alpha") == "b c a d" and notes[#notes]:find("Clear the filter", 1, true), "Moved a track in a filtered playlist")
+		hub.filters.tracks = nil
+		-- Another Neovim changed the playlist since it was drawn.
+		check(not playlists.move_track("Alpha", 1, 1, "u-a") and not playlists.move_track("Missing", 1, 1, "u-a")
+			and order("Alpha") == "b c a d", "Moved a track that is no longer there")
+
+		press("gg")
+		press("dddd")
+		check(order("Alpha") == "a d", "dd removed the wrong tracks: " .. order("Alpha"))
+		press("Gu")
+		check(order("Alpha") == "c a d" and hub.selected_pl_track_idx == 1, "u did not restore the track removed last")
+		press("u")
+		check(order("Alpha") == "b c a d" and vim.deep_equal(playlists.get_all().Alpha[1], track("b")), "u did not restore the first track")
+		notes = {}
+		press("u")
+		check(order("Alpha") == "b c a d" and notes[#notes]:find("Nothing to undo", 1, true), "u restored too much")
+
+		-- A deleted playlist comes back with its tracks, and is selected.
+		press("Gh")
+		hub.filters.tracks = "song a"
+		press("dd")
+		check(order("Alpha") == nil and hub.selected_playlist() == "Beta", "Playlist was not deleted")
+		check(hub.selected_pl_track_idx == 1 and not hub.filters.tracks, "The next playlist inherited the deleted one's place and filter")
+		check(notes[#notes]:find("Press u to undo", 1, true), "Deleting does not mention undo")
+		press("Glu")
+		check(order("Alpha") == "b c a d" and hub.selected_playlist() == "Alpha" and hub.playlist_col == 1, "Playlist did not come back")
+		check(vim.deep_equal(playlists.get_all().Alpha[3], track("a")), "A restored playlist lost details")
+
+		-- A filter that would hide the restored track gives way; others stay.
+		press("lggdd")
+		hub.filters.tracks = "song"
+		press("u")
+		check(hub.filters.tracks == "song" and hub.selected_pl_track_idx == 1, "Undo cleared a filter for no reason")
+		press("ggdd")
+		hub.filters.tracks = "song d"
+		press("u")
+		check(not hub.filters.tracks and hub.selected_pl_track_idx == 1 and hub.playlist_col == 2, "The restored track is hidden")
+
+		-- Undo follows a playlist to its new name.
+		press("ggdd")
+		vim.ui.input = function(_, callback) callback("Zulu") end
+		press("r")
+		press("u")
+		check(order("Zulu") == "b c a d" and order("Alpha") == nil and hub.selected_playlist() == "Zulu", "Undo missed the new name")
+
+		-- Nothing is lost if the name is taken or saving fails.
+		playlists.remove_something("Beta")
+		write({ Beta = { track("new") }, Zulu = { track("a") } })
+		notes = {}
+		check(playlists.undo_remove() == nil and order("Beta") == "new" and notes[#notes]:find("Rename 'Beta'", 1, true), "Undo replaced another playlist")
+		write({ Zulu = { track("a") } })
+		local real_write = utils.atomic_write_json
+		utils.atomic_write_json = function() return false end
+		check(playlists.undo_remove() == nil, "Reported an undo that was not saved")
+		check(not playlists.remove_something("Zulu"), "Reported a removal that was not saved")
+		utils.atomic_write_json = real_write
+		check(playlists.undo_remove() == "Beta" and order("Beta") == "x y" and order("Zulu") == "a", "Could not try the undo again")
+
+		-- Older files can hold a track twice; one added again meanwhile is left alone.
+		write({ Twice = { track("a"), track("b"), track("a"), track("c") } })
+		playlists.remove_something("Twice", "u-a")
+		check(order("Twice") == "b c", "Did not remove both")
+		local name, index = playlists.undo_remove()
+		check(order("Twice") == "a b a c" and name == "Twice" and index == 1, "Did not restore both: " .. order("Twice"))
+		playlists.remove_something("Twice", "u-b")
+		playlists.add_track("Twice", { url = "u-b", title = "Again" })
+		name, index = playlists.undo_remove()
+		check(order("Twice") == "a a c b" and index == 4, "Undo added a track twice: " .. order("Twice"))
+		playlists.remove_something("Twice", "u-c")
+		write({})
+		check(playlists.undo_remove() == "Twice" and order("Twice") == "c", "Lost a track whose playlist is gone")
+
+		vim.ui.select, vim.ui.input = select_ui, input_ui
+		hub.close()
+		vim.fn.delete(path)
+	end
+
+	-- Long tracks continue where they were left.
+	do
+		local positions, session = require("yt-player.positions"), require("yt-player.session")
+		local path = vim.fn.stdpath("data") .. "/yt-player-positions.json"
+		local function place(id) return (utils.read_json_file(path, {})[id] or {}).position end
+		local function video(id) return "https://www.youtube.com/watch?v=" .. id end
+		local function property(name, data) event({ event = "property-change", name = name, data = data }) end
+		local mix, talk = video("mmmmmmmmmmm"), video("ttttttttttt")
+		local id, deferred = 300, nil
+		local function queue(url)
+			property("playlist", { { filename = url, id = id, current = true } })
+			property("playlist-pos", 0)
+		end
+		-- mpv opens a track; `late` holds what it reports only after that.
+		local function open(url, duration, late)
+			id = id + 1
+			sent, notes, deferred = {}, {}, nil
+			if not late then queue(url) end
+			event({ event = "start-file", playlist_entry_id = id })
+			event({ event = "file-loaded" })
+			property("duration", duration)
+			if late then late() end
+		end
+		local function stop(reason) event({ event = "end-file", reason = reason or "stop", playlist_entry_id = id }) end
+		local function starts()
+			return vim.tbl_filter(function(command)
+				return command[2] == "file-local-options/start" or command[1] == "seek"
+			end, sent)
+		end
+		local radio, defer_fn = state.current.radio_enabled, vim.defer_fn
+		vim.defer_fn = function(callback, delay) deferred = { callback = callback, delay = delay } end
+		state.current.radio_enabled = false
+		mpv.load_url(mix)
+		state.set_connected(true)
+
+		open(mix, 7200)
+		property("time-pos", 0.1)
+		check(#starts() == 0 and not deferred, "A new track did not start at the beginning")
+		property("time-pos", 4230.7)
+		stop()
+		check(place("mmmmmmmmmmm") == 4230, "The place in a long track was not kept: " .. vim.inspect(utils.read_json_file(path, {})))
+
+		-- Any link to the video leads there. mpv starts at that point by itself.
+		open("https://youtu.be/mmmmmmmmmmm", 7200)
+		check(vim.deep_equal(starts(), { { "set_property", "file-local-options/start", "4230" } }), "Did not continue: " .. vim.inspect(sent))
+		check(not deferred, "Announced before it plays")
+		property("time-pos", 4230.1)
+		property("time-pos", 4231)
+		-- The track's title is announced up to 550 ms after loading. Don't get lost before it.
+		check(#starts() == 1 and #notes == 0 and deferred and deferred.delay > 600, "The title replaces the message about continuing")
+		local announce = deferred.callback
+		deferred = nil
+		property("time-pos", 4231.5)
+		announce()
+		check(not deferred and #notes == 1 and notes[1]:find("Continuing at 1:10:30", 1, true), "Continuing was not announced once: " .. vim.inspect(notes))
+		stop()
+		announce()
+		check(#notes == 1, "Announced a track that is over")
+		-- ... or is told to, if it was faster than this Neovim.
+		open(mix, 7200)
+		property("time-pos", 0.2)
+		property("time-pos", 0.3)
+		check(#starts() == 2 and vim.deep_equal(starts()[2], { "seek", 4231, "absolute" }), "Did not seek once: " .. vim.inspect(starts()))
+		stop()
+		check(place("mmmmmmmmmmm") == 4231, "Leaving at once lost the place")
+		open(mix, 7200, function() queue(mix) end)
+		check(#starts() == 0, "Set the start of a track that is already open")
+		property("time-pos", 0.2)
+		check(#starts() == 1 and starts()[1][1] == "seek", "A track mpv reported late did not continue")
+		stop()
+		-- The length can arrive after the first position.
+		open(mix, nil)
+		property("time-pos", 0.2)
+		check(#starts() == 1, "Sought before knowing the length")
+		property("duration", 7200)
+		property("time-pos", 0.4)
+		check(#starts() == 2, "Forgot to seek once the length was known")
+		stop()
+		-- What mpv still reports about the track before says nothing about this one.
+		id = id + 1
+		sent, deferred = {}, nil
+		queue(mix)
+		event({ event = "start-file", playlist_entry_id = id })
+		property("time-pos", 6000)
+		check(#starts() == 1 and not deferred, "Mistook the last track's position for this one's")
+		event({ event = "file-loaded" })
+		property("duration", 7200)
+		stop()
+		check(place("mmmmmmmmmmm") == 4231, "Saved the last track's position for this one")
+		-- A live stream can't go back there.
+		open(mix, 11)
+		property("time-pos", 8)
+		check(#starts() == 1 and not deferred, "Tried to continue a live stream")
+		stop()
+		check(place("mmmmmmmmmmm") == 4231, "A live stream changed the place")
+
+		-- Links to a moment say themselves where to start.
+		for _, link in ipairs({ mix .. "&t=60s", "https://youtu.be/mmmmmmmmmmm?t=60", mix .. "#t=60", mix .. "&start=60" }) do
+			check(positions.get(link) == nil, "Ignored the moment in " .. link)
+		end
+		check(positions.get(mix .. "&list=PLx") == 4231, "Another parameter hid the place")
+
+		-- Playing something else here resets what is shown before mpv reports the end.
+		open(mix, 7200)
+		property("time-pos", 5000)
+		mpv.load_url(talk)
+		check(state.current.position == 0, "Test needs a reset position")
+		property("playlist", { { filename = talk, id = id + 1, current = true } })
+		stop()
+		check(place("mmmmmmmmmmm") == 5000 and place("ttttttttttt") == nil, "The place went to the wrong track")
+
+		-- Nothing to keep right after the start; nothing left at the end.
+		open(mix, 7200)
+		property("time-pos", 20)
+		stop()
+		check(place("mmmmmmmmmmm") == 5000, "Starting over for a moment lost the place")
+		open(mix, 7200)
+		property("time-pos", 3000)
+		stop("eof")
+		check(place("mmmmmmmmmmm") == 3000, "A dropped connection counts as finished")
+		open(mix, 7200)
+		property("time-pos", 7199)
+		stop("eof")
+		check(place("mmmmmmmmmmm") == nil, "A finished track would continue at its end")
+		open(mix, 7200)
+		check(#starts() == 0, "A finished track did not start over")
+		stop()
+
+		-- Only long tracks, by default from 20 minutes.
+		open(talk, 1199)
+		property("time-pos", 600)
+		stop()
+		check(place("ttttttttttt") == nil, "Kept the place in a short track")
+		open(talk, 1200)
+		property("time-pos", 600)
+		stop()
+		check(place("ttttttttttt") == 600, "Forgot the place in a 20 minute track")
+		yt.config.remember_position = 30
+		check(positions.get(talk) == nil, "Continued a track that is too short now")
+		for _, off in ipairs({ false, 0 }) do
+			yt.config.remember_position = off
+			open(talk, 1200)
+			property("time-pos", 700)
+			stop()
+			check(#starts() == 0 and place("ttttttttttt") == 600, "Turning it off has no effect")
+		end
+		yt.config.remember_position = true
+		check(positions.get(talk) == 600, "true does not mean the default")
+		yt.config.remember_position = 20
+
+		-- `:YT resume` seeks itself.
+		sent = {}
+		mpv.load_with_seek(talk, "replace", 900)
+		id = id + 1
+		event({ request_id = last_request, error = "success", data = { playlist_entry_id = id } })
+		queue(talk)
+		event({ event = "start-file", playlist_entry_id = id })
+		event({ event = "file-loaded" })
+		property("duration", 1200)
+		property("time-pos", 0.1)
+		check(vim.deep_equal(starts(), { { "seek", 900, "absolute" } }), "Two places compete: " .. vim.inspect(starts()))
+		stop()
+
+		-- Saved along with the session, so a crash costs little. That includes a
+		-- Neovim that connected in the middle of the track.
+		property("playlist", { { filename = "before", id = 1 }, { filename = mix, id = 2, current = true, playing = true } })
+		property("playlist-pos", 1)
+		state.current.duration = 7200
+		property("playlist", { { filename = "before", id = 1 }, { filename = mix, id = 2, current = true, playing = true } })
+		check(#starts() == 1, "Connecting moved the playing track")
+		stop()
+		property("playlist", { { filename = mix, id = 2, current = true, playing = true } })
+		property("time-pos", 2000)
+		state.current.playlist_pos = 0
+		session.watch()
+		session._check()
+		check(place("mmmmmmmmmmm") == 2000, "The place is only saved at the end")
+		session.unwatch()
+		property("time-pos", 2100)
+		mpv._cleanup_ipc()
+		check(place("mmmmmmmmmmm") == 2100, "Lost the place when mpv went away")
+		mpv.ipc_connected = true
+		property("time-pos", 2200)
+		stop()
+		check(place("mmmmmmmmmmm") == 2100, "Saved the place in a track that is gone")
+
+		-- mpv versions without entry IDs.
+		sent = {}
+		property("playlist", { { filename = mix, current = true } })
+		property("playlist-pos", 0)
+		event({ event = "start-file" })
+		event({ event = "file-loaded" })
+		property("duration", 7200)
+		property("time-pos", 0.1)
+		check(vim.deep_equal(starts(), { { "seek", 2100, "absolute" } }), "Older mpv did not continue: " .. vim.inspect(starts()))
+		event({ event = "end-file", reason = "stop" })
+
+		-- The list doesn't grow for good; the oldest go first.
+		local many = {}
+		for index = 1, 205 do many["old" .. index] = { position = 100, duration = 7200, at = index } end
+		utils.atomic_write_json(path, many)
+		open(mix, 7200)
+		property("time-pos", 2300)
+		stop()
+		check(vim.tbl_count(utils.read_json_file(path, {})) == 200 and place("mmmmmmmmmmm") == 2300 and place("old205") and not place("old6") and place("old7"),
+			"Dropped the wrong places")
+		vim.cmd("YT history clear")
+		check(vim.fn.filereadable(path) == 0 and positions.get(mix) == nil, "Clearing the history kept the places")
+		check(pcall(vim.cmd, "YT history clear"), "Clearing twice failed")
+		os.remove(vim.fn.stdpath("data") .. "/yt-player-session.json")
+		state.current.radio_enabled, vim.defer_fn = radio, defer_fn
+		state.set_connected(false)
+	end
+
+	-- Even volume is a filter in mpv, so every Neovim sees and controls the same.
+	do
+		local jobstart = vim.fn.jobstart
+		local command, finish
+		local function fresh() -- what mpv supports is only looked up once
+			package.loaded["yt-player.even_volume"] = nil
+			command, finish, sent, notes = nil, nil, {}, {}
+			vim.fn.jobstart = function(cmd, opts)
+				check(not command, "Looked up mpv's filters twice")
+				command = cmd
+				finish = function(lines) opts.on_stdout(0, lines); opts.on_exit(0, 0) end
+				return 77
+			end
+			return require("yt-player.even_volume")
+		end
+		local function filters(list) event({ event = "property-change", name = "af", data = list }) end
+		state.set_connected(true)
+		check(state.current.even_volume == false, "Even volume is on by default")
+
+		fresh()
+		vim.cmd("YT even_volume")
+		check(command[1] == "mpv" and #sent == 0, "Sent a filter mpv may not have: " .. vim.inspect(sent))
+		filters({}) -- mpv's current list, from before
+		finish({ "  loudnorm   EBU R128 loudness normalization", "" })
+		check(#sent == 1 and sent[1][1] == "af" and sent[1][2] == "add" and sent[1][3]:find("^@yt_player_volume:lavfi=%[loudnorm="), "Filter was not added: " .. vim.inspect(sent))
+		check(state.current.even_volume and notes[#notes]:find("Even volume: ON", 1, true), "Turning it on is not shown")
+		filters({ { name = "lavfi", label = "yt_player_volume", enabled = true } })
+		check(state.current.even_volume, "Did not recognize its own filter")
+		sent = {}
+		vim.cmd("YT even_volume")
+		check(vim.deep_equal(sent, { { "af", "remove", "@yt_player_volume" } }) and not state.current.even_volume, "Could not turn it off")
+		vim.cmd("YT even_volume on")
+		check(#sent == 2 and state.current.even_volume, "Could not turn it on again")
+
+		-- Another Neovim, or the user's own filters.
+		filters({ { name = "lavfi", label = "mine", enabled = true }, { name = "scaletempo2", enabled = true } })
+		check(not state.current.even_volume, "Missed that another Neovim turned it off")
+		filters({ { name = "lavfi", label = "yt_player_volume", enabled = true } })
+		check(state.current.even_volume, "Missed that another Neovim turned it on")
+		filters(nil)
+		check(not state.current.even_volume, "No filters still count as on")
+
+		-- mpv would accept a filter it doesn't have, and then play nothing.
+		fresh()
+		vim.cmd("YT even_volume on")
+		finish({ "  dynaudnorm   Dynamic Audio Normalizer", "" })
+		check(#sent == 0 and not state.current.even_volume and #notes == 1 and notes[1]:find("can't even out", 1, true), "Broke an mpv without the filter")
+		-- Changed again before the lookup was done.
+		fresh()
+		vim.cmd("YT even_volume on")
+		vim.cmd("YT even_volume off")
+		finish({ "loudnorm" })
+		check(vim.deep_equal(sent, { { "af", "remove", "@yt_player_volume" } }) and not state.current.even_volume, "An outdated request won: " .. vim.inspect(sent))
+
+		vim.fn.jobstart = function() return -1 end
+		package.loaded["yt-player.even_volume"] = nil
+		vim.cmd("YT even_volume on")
+		check(not state.current.even_volume and notes[#notes]:find("can't even out", 1, true), "Missing mpv was not reported")
+		package.loaded["yt-player.even_volume"] = nil
+		vim.fn.jobstart = jobstart
+		state.set_connected(false)
+	end
+
+	-- The next track is looked up early by a script inside mpv.
+	do
+		local uv = vim.uv or vim.loop
+		local prefetch = require("yt-player.prefetch")
+		local dir = vim.fn.stdpath("cache") .. "/nvim-yt-player/prefetch"
+		local function write(name, text)
+			local file = assert(io.open(dir .. "/" .. name, "w"))
+			file:write(text)
+			file:close()
+		end
+		local function read(name)
+			local file = io.open(dir .. "/" .. name, "r")
+			local content = file and file:read("*a")
+			if file then file:close() end
+			return content
+		end
+		local function mode(path) return bit.band(uv.fs_stat(path).mode, 511) end
+		local function video(id) return "https://www.youtube.com/watch?v=" .. id end
+
+		local script = prefetch.install()
+		check(script == dir .. "/prefetch.lua" and mode(dir) == 448 and mode(dir .. "/yt-dlp") == 448, "Lookups are not private, or the helper can't run")
+		write("result", "old")
+		write("arguments", "old")
+		write("yt-dlp", "outdated")
+		check(prefetch.install() == script and not read("result") and not read("arguments") and read("yt-dlp") ~= "outdated",
+			"An earlier mpv's files are still in use")
+
+		-- What mpv runs instead of yt-dlp.
+		local bin = vim.fn.tempname()
+		vim.fn.mkdir(bin, "p")
+		vim.fn.writefile({ "#!/bin/sh", 'printf "ran:"; printf "[%s]" "$@"; exit 3' }, bin .. "/yt-dlp")
+		uv.fs_chmod(bin .. "/yt-dlp", 448)
+		local function helper(url)
+			local output = vim.fn.system({ "env", "PATH=" .. bin .. ":" .. vim.env.PATH, dir .. "/yt-dlp", "-J", "--format", "best audio", "--", url })
+			return output, vim.v.shell_error
+		end
+		local output, code = helper(video("a"))
+		check(output == "ran:[-J][--format][best audio][--][" .. video("a") .. "]" and code == 3, "The helper hides yt-dlp: " .. output)
+		check(read("arguments") == "-J\n--format\nbest audio\n--\n" .. video("a") .. "\n", "Did not note mpv's options")
+		write("result", video("b") .. '\n{"title":\n"B"}\n')
+		output, code = helper(video("b"))
+		check(output == '{"title":\n"B"}\n' and code == 0, "The helper lost the result: " .. output)
+		check(helper(video("a")):find("ran:", 1, true) and helper(video("bb")):find("ran:", 1, true), "Used the result of another track")
+		os.remove(dir .. "/result")
+		os.remove(dir .. "/arguments")
+
+		-- Stand-in for mpv's side of the script.
+		local mp, now
+		local function start(options, files)
+			now = 1000
+			mp = { props = { ["options/script-opts"] = options or {}, ["loop-playlist"] = "no", ["playlist-pos"] = 0 }, ran = {}, jobs = {}, hooks = {}, events = {}, timers = {} }
+			local function get(name, default)
+				local value = mp.props[name]
+				if value == nil then return default end
+				return value
+			end
+			mp.api = {
+				get_property_native = get, get_property_number = get, get_property = get,
+				find_config_file = function(name) return (files or {})[name] end,
+				commandv = function(...) table.insert(mp.ran, table.concat({ ... }, " ")) end,
+				command_native_async = function(command, callback)
+					table.insert(mp.jobs, { args = command.args, done = callback, command = command })
+					return #mp.jobs
+				end,
+				abort_async_command = function(job) mp.jobs[job].aborted = true end,
+				add_periodic_timer = function(seconds, callback)
+					local timer = { seconds = seconds, tick = callback, on = true }
+					function timer:kill() self.on = false end
+					function timer:resume() self.on = true end
+					table.insert(mp.timers, timer)
+					return timer
+				end,
+				add_hook = function(name, priority, callback)
+					check(priority < 10, "Runs after mpv's own hook")
+					mp.hooks[name] = callback
+				end,
+				register_event = function(name, callback) mp.events[name] = callback end,
+			}
+			local chunk = assert(loadfile(script))
+			setfenv(chunk, setmetatable({
+				require = function() return mp.api end,
+				os = setmetatable({ time = function() return now end }, { __index = os }),
+			}, { __index = _G }))
+			chunk()
+		end
+		local function queue(...)
+			local urls = { ... }
+			for index = 0, 9 do mp.props["playlist/" .. index .. "/filename"] = urls[index + 1] end
+			mp.props["playlist-count"] = #urls
+		end
+		local function wait(seconds)
+			for _ = 1, seconds do
+				now = now + 1
+				for _, timer in ipairs(mp.timers) do if timer.on and timer.seconds == 1 then timer.tick() end end
+			end
+		end
+		local function load(url)
+			local hook = { held = false, released = 0 }
+			function hook:defer() self.held = true end
+			function hook:cont() self.released = self.released + 1 end
+			mp.props["stream-open-filename"], mp.props["time-pos"] = url, nil
+			mp.hooks.on_load(hook)
+			return hook
+		end
+		local function plays() mp.props["time-pos"], mp.props["audio-params/samplerate"] = 0, 48000; mp.events["playback-restart"]() end
+		local function finish(job, text, status) job.done(true, { status = status or 0, stdout = text or "{}" }) end
+
+		-- A yt-dlp chosen in mpv's configuration stays in charge.
+		local conf = vim.fn.tempname()
+		for _, case in ipairs({
+			{ { ["ytdl_hook-ytdl_path"] = "/my/yt-dlp" } }, { {}, { ["yt-dlp"] = "/my/yt-dlp" } }, { {}, { ["script-opts/ytdl_hook.conf"] = conf } },
+		}) do
+			vim.fn.writefile({ "exclude=x", "ytdl_path = /my/yt-dlp" }, conf)
+			start(case[1], case[2])
+			check(#mp.ran == 0 and #mp.timers == 0 and not mp.hooks.on_load, "Replaced the user's own yt-dlp")
+		end
+		vim.fn.writefile({ "# ytdl_path=", "ytdl_path=", "exclude=x" }, conf)
+		start({ other = "1" }, { ["script-opts/ytdl_hook.conf"] = conf })
+		check(vim.deep_equal(mp.ran, { "change-list script-opts append ytdl_hook-ytdl_path=" .. dir .. "/yt-dlp:yt-dlp" }), "mpv doesn't use the helper: " .. vim.inspect(mp.ran))
+
+		-- Once the queue has settled, and only while something plays.
+		local a, b, c = video("a"), video("b"), video("c")
+		queue(a, b, c)
+		plays()
+		wait(10)
+		check(#mp.jobs == 0, "Looked up without knowing mpv's options")
+		write("arguments", "-J\n--format\nbest audio\n--\n" .. a .. "\n")
+		load(a)
+		wait(20)
+		check(#mp.jobs == 0, "Competes with a track that is loading")
+		plays()
+		mp.props.pause = true
+		wait(10)
+		check(#mp.jobs == 0, "Looked up while paused")
+		mp.props.pause = false
+		wait(1)
+		check(#mp.jobs == 1 and vim.deep_equal(mp.jobs[1].args, { "yt-dlp", "-J", "--format", "best audio", "--", b }), "Wrong lookup: " .. vim.inspect(mp.jobs))
+		check(mp.jobs[1].command.playback_only == false, "The lookup ends with the current track")
+		wait(20)
+		check(#mp.jobs == 1, "Looked the same track up twice")
+		queue(a, c, b)
+		wait(1)
+		check(mp.jobs[1].aborted, "Kept looking for a track that isn't next any more")
+		finish(mp.jobs[1], "{late}")
+		wait(3)
+		check(#mp.jobs == 1, "Did not wait for the queue to settle")
+		wait(2)
+		check(#mp.jobs == 2 and mp.jobs[2].args[6] == c, "Did not look up the new next track")
+		finish(mp.jobs[2], '{"c":1}')
+		wait(20)
+		check(#mp.jobs == 2 and read("result") == c .. '\n{"c":1}', "Did not keep the result")
+		check(load(c).held == false and read("result"), "Threw a fresh result away")
+		plays()
+
+		-- Due before the lookup is done: wait for it, unless the user moves on.
+		mp.props["playlist-pos"] = 1
+		wait(6)
+		check(#mp.jobs == 3 and mp.jobs[3].args[6] == b, "Did not look ahead again")
+		local hook = load(b)
+		check(hook.held and hook.released == 0, "Started a second lookup for the same track")
+		finish(mp.jobs[3])
+		check(hook.released == 1 and read("result"):find(b, 1, true), "mpv keeps waiting for a finished lookup")
+		plays()
+		mp.props["playlist-pos"] = 0
+		wait(6)
+		hook = load(c)
+		local patience = mp.timers[1]
+		check(hook.held and patience.on and patience.seconds <= 0.2, "Doesn't notice the user moving on")
+		patience.tick()
+		check(hook.released == 0, "Did not wait")
+		mp.props["playback-abort"] = true
+		patience.tick()
+		check(hook.released == 1 and not patience.on, "mpv is stuck until the lookup ends")
+		finish(mp.jobs[4])
+		check(hook.released == 1, "Continued twice")
+		mp.props["playback-abort"] = false
+		check(load(a).held == false, "Held up a track that isn't being looked up")
+
+		-- Only the lookup of the very track counts.
+		start()
+		queue(a, b, c)
+		plays()
+		wait(6)
+		check(load(c).held == false, "Waited for the lookup of another track")
+		plays()
+		queue(a, c, b)
+		wait(6)
+		hook = load(c)
+		finish(mp.jobs[1])
+		check(#mp.jobs == 2 and hook.held and hook.released == 0, "Went on after the lookup of another track")
+		finish(mp.jobs[2])
+		check(hook.released == 1, "Did not go on after the right lookup")
+
+		-- Failures are mpv's to report. Don't repeat them all the time.
+		for _, bad in ipairs({ { "", 1 }, { "null", 0 }, { "{}", 1 } }) do
+			start()
+			queue(a, b)
+			plays()
+			wait(6)
+			os.remove(dir .. "/result")
+			hook = load(b)
+			finish(mp.jobs[1], bad[1], bad[2])
+			check(hook.released == 1 and not read("result"), "Kept a failed lookup: " .. bad[1])
+			plays()
+			wait(60)
+			check(#mp.jobs == 1, "Keeps repeating a failed lookup")
+		end
+
+		-- Links expire. Replace an old one shortly before it is needed.
+		start()
+		queue(a, b)
+		plays()
+		mp.props["playtime-remaining"] = 5000
+		wait(6)
+		finish(mp.jobs[1])
+		wait(3500)
+		check(load(b) and read("result"), "Threw away a link that still works")
+		plays()
+		wait(200)
+		check(#mp.jobs == 1, "Refreshed a link nobody needs yet")
+		mp.props["playtime-remaining"] = 100
+		wait(1)
+		check(#mp.jobs == 2, "Did not refresh an old link before the end")
+		finish(mp.jobs[2], "", 1)
+		wait(60)
+		check(#mp.jobs == 2 and not read("result"), "Kept an old link, or keeps trying")
+		start()
+		queue(a, b)
+		plays()
+		wait(6)
+		finish(mp.jobs[1])
+		now = now + 3600
+		check(not load(b).held and not read("result"), "Played an outdated link")
+
+		-- The link stopped working, as after changing networks: look again, once.
+		local again = "playlist-play-index current"
+		local function broken(event, playing, current)
+			start()
+			queue(a, b)
+			plays()
+			wait(6)
+			finish(mp.jobs[1])
+			load(b)
+			mp.props["playlist-playing-pos"], mp.props["playlist-current-pos"] = playing, current
+			mp.props["audio-params/samplerate"] = nil
+			mp.events["playback-restart"]() -- mpv says so even though nothing plays
+			mp.ran = {}
+			mp.hooks[event]()
+			return vim.deep_equal(mp.ran, { again }) and not read("result")
+		end
+		check(broken("on_load_fail", 1, 1), "Gave up on a track whose link stopped working")
+		load(b)
+		mp.hooks.on_load_fail()
+		check(#mp.ran == 1, "Loads a broken track forever")
+		check(broken("on_unload", 1, 1), "Gave up on a track whose stream could not be opened")
+		check(not broken("on_unload", 1, 2) and #mp.ran == 0, "Went back to a track the user skipped")
+		check(not broken("on_unload", -1, 0) and #mp.ran == 0, "Went back to a track the user removed")
+		check(not broken("on_unload") and #mp.ran == 0, "Confused by an mpv without these properties")
+		load(b)
+		plays()
+		mp.props["playlist-playing-pos"], mp.props["playlist-current-pos"] = 1, 1
+		mp.hooks.on_unload()
+		check(#mp.ran == 0, "Repeated a track that has played")
+
+		-- Which track is next, and whether mpv needs yt-dlp for it.
+		for _, case in ipairs({
+			{ { a, "ytdl://ytsearch1:some song" }, "ytsearch1:some song" }, { { a, "https://youtu.be/b" }, "https://youtu.be/b" },
+			{ { a, "https://music.youtube.com/watch?v=b" }, "https://music.youtube.com/watch?v=b" },
+			{ { a, "/music/song.mp3" } }, { { a, "https://example.com/youtube.com/x.mp3" } }, { { a } }, { { b }, b, "inf" }, { { "ytdl://" .. b, a }, b, "inf", 1 },
+		}) do
+			start()
+			queue(unpack(case[1]))
+			mp.props["loop-playlist"], mp.props["playlist-pos"] = case[3] or "no", case[4] or 0
+			plays()
+			wait(10)
+			check((mp.jobs[1] or { args = {} }).args[6] == case[2], "Wrong next track for " .. vim.inspect(case))
+		end
+		start()
+		queue(a, b)
+		mp.props["playlist-pos"] = -1
+		plays()
+		wait(10)
+		check(#mp.jobs == 0, "Looked up a track for an empty player")
+
+		write("result", "x")
+		mp.events.shutdown()
+		check(not read("result") and not read("arguments"), "Left links behind")
+
+		-- mpv loads the script unless it is turned off.
+		local jobstart, executable, connect = vim.fn.jobstart, vim.fn.executable, mpv._connect_ipc_with_retry
+		local jobstop, args = vim.fn.jobstop
+		vim.fn.jobstart = function(command) args = command; return 9010 end
+		vim.fn.executable = function() return 1 end
+		vim.fn.jobstop = function() end
+		mpv._connect_ipc_with_retry = function() end
+		local job, external, pipe, connected = mpv.mpv_job_id, mpv.is_external_client, mpv.ipc_pipe, mpv.ipc_connected
+		local is_running = mpv.is_running
+		mpv.is_running = function() return mpv.mpv_job_id ~= nil end
+		for _, enabled in ipairs({ true, false }) do
+			mpv.mpv_job_id, mpv.is_external_client, mpv.ipc_pipe, mpv.ipc_connected = nil, false, nil, false
+			yt.config.prefetch = enabled
+			check(mpv.start(), "Test needs mpv to start")
+			check(vim.tbl_contains(args, "--script=" .. script) == enabled, "prefetch = " .. tostring(enabled) .. " is ignored")
+		end
+		check(yt.config.prefetch == false, "Test needs prefetching off")
+		yt.config.prefetch = true
+		write("result", "x")
+		mpv.shutdown()
+		check(not read("result"), "Stopping mpv left links behind")
+		mpv.shutting_down, mpv.is_running = false, is_running
+		mpv.mpv_job_id, mpv.is_external_client, mpv.ipc_pipe, mpv.ipc_connected = job, external, pipe, connected
+		vim.fn.jobstart, vim.fn.executable, vim.fn.jobstop, mpv._connect_ipc_with_retry = jobstart, executable, jobstop, connect
+		vim.fn.delete(bin, "rf")
+		os.remove(conf)
+	end
+
+	-- A track's channel comes with search results, from mpv, or from yt-dlp.
+	do
+		local search, ytdlp = require("yt-player.search"), require("yt-player.ytdlp")
+		local run, jobstart, executable = ytdlp.run, vim.fn.jobstart, vim.fn.executable
+		local source, first, last, lines, failure, asked
+		vim.fn.executable = function() return 1 end
+		ytdlp.run = function(args, on_line, done)
+			source, first, last = args[#args], nil, nil
+			for index, arg in ipairs(args) do
+				if arg == "--playlist-start" then first = args[index + 1] elseif arg == "--playlist-end" then last = args[index + 1] end
+			end
+			for _, line in ipairs(lines or {}) do on_line(line) end
+			done(failure)
+		end
+		local reply
+		vim.fn.jobstart = function(command, opts)
+			asked = command
+			opts.on_stdout(0, reply)
+			opts.on_exit(0, reply and 0 or 1)
+			return 78
+		end
+		local function find(item)
+			local found
+			asked = nil
+			search.find_channel(item, function(channel) found = channel or false end)
+			return found
+		end
+		local home = "https://www.youtube.com/channel/UCsearch"
+		lines = { '{"url":"https://youtu.be/sssssssssss","title":"T","channel":"Search","channel_url":"' .. home .. '"}' }
+		local result
+		search.search("q", 1, 0, function(items) result = items[1] end)
+		check(result.channel_url == home, "Search results lost their channel")
+		check(vim.deep_equal(find(result), { name = "Search", url = home }) and not asked, "Looked up a channel that came with the result")
+		state.current.channel_map = {}
+		state.remember(result)
+		check(vim.deep_equal(find({ filename = result.url }), { name = "Search", url = home }) and not asked, "Forgot the channel of a queued result")
+
+		reply = { "https://www.youtube.com/channel/UClookup Some Artist - Topic", "" }
+		local plain = { filename = "https://www.youtube.com/watch?v=lllllllllll" }
+		check(vim.deep_equal(find(plain), { name = "Some Artist - Topic", url = "https://www.youtube.com/channel/UClookup" }), "Did not find the channel")
+		check(asked[#asked] == plain.filename and vim.tbl_contains(asked, "--ignore-config"), "Wrong lookup: " .. vim.inspect(asked))
+		check(find(plain) and not asked, "Looked the same channel up twice")
+		reply = { "NA NA", "" }
+		check(find({ url = "https://youtu.be/nnnnnnnnnnn" }) == false, "Invented a channel")
+		reply = nil
+		check(find({ url = "https://youtu.be/nnnnnnnnnnn" }) == false, "A failed lookup went unnoticed")
+		check(find({ url = "/music/song.mp3" }) == false and not asked, "Looked up a local file")
+
+		-- mpv's tags name the channel of what is playing.
+		state.set_connected(true)
+		local url = "https://www.youtube.com/watch?v=ppppppppppp"
+		event({ event = "property-change", name = "playlist", data = { { filename = url, id = 1, current = true } } })
+		event({ event = "property-change", name = "playlist-pos", data = 0 })
+		event({ event = "property-change", name = "metadata", data = { uploader = "Player", channel_url = home } })
+		check(vim.deep_equal(find({ filename = url }), { name = "Player", url = home }) and not asked, "Ignored the channel mpv knows")
+		event({ event = "property-change", name = "metadata", data = { title = "x" } })
+		check(vim.deep_equal(find({ filename = url }), { name = "Player", url = home }), "Tags without a channel erased it")
+		state.set_connected(false)
+
+		-- Topic channels list nothing themselves.
+		lines = { '{"url":"1","title":"One"}', '{"url":"2","title":"Two","channel":"Guest","channel_url":"g"}' }
+		local videos, err
+		search.channel_videos({ name = "Search", url = home }, 10, 20, function(items, message) videos, err = items, message end)
+		check(source == home .. "/videos" and first == "21" and last == "30" and not err, "Listed the wrong videos: " .. source)
+		check(videos[1].channel == "Search" and videos[1].channel_url == home and videos[2].channel == "Guest" and videos[2].channel_url == "g",
+			"Videos don't say whose they are: " .. vim.inspect(videos))
+		lines = {}
+		search.channel_videos({ name = "Artist - Topic", url = home }, 10, 0, function() end)
+		check(source == 'ytsearchall:"Artist - Topic"', "Topic channel would be empty: " .. source)
+		failure = "offline"
+		search.channel_videos({ url = home }, 10, 0, function(_, message) err = message end)
+		check(source == home .. "/videos" and err == "offline", "Lost the error, or needs a name")
+		ytdlp.run, vim.fn.jobstart, vim.fn.executable = run, jobstart, executable
+
+		-- `:YT channel` is about the current track.
+		local hub, shown = require("yt-player.ui.hub"), nil
+		local show_channel, is_running = hub.show_channel, mpv.is_running
+		hub.show_channel = function(item) shown = item end
+		mpv.is_running = function() return true end
+		notes = {}
+		state.current.playlist, state.current.playlist_pos = { { filename = "a" }, { filename = "b" } }, 1
+		vim.cmd("YT channel")
+		check(shown and shown.filename == "b", ":YT channel shows the wrong track's channel")
+		shown, state.current.playlist, state.current.playlist_pos = nil, {}, -1
+		vim.cmd("YT channel")
+		check(not shown and notes[#notes]:find("Nothing is playing", 1, true), ":YT channel without a track is silent")
+		hub.show_channel, mpv.is_running = show_channel, is_running
 	end
 
 	-- The Hub redraws several times a second. It must not read files again unless

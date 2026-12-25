@@ -191,6 +191,19 @@ local function build_subcommands()
 			nargs = 1,
 			require_running = true,
 		},
+		even_volume = {
+			impl = function(args)
+				args = vim.trim(args or ""):lower()
+				local even_volume = require("yt-player.even_volume")
+				if args == "on" or args == "off" then
+					even_volume.set(args == "on")
+				else
+					even_volume.toggle()
+				end
+			end,
+			desc = "Play quiet and loud tracks equally loud (toggle | on | off)",
+			nargs = "?",
+		},
 		vol_up = {
 			impl = function()
 				yt().command({ "add", "volume", 5 })
@@ -285,6 +298,19 @@ local function build_subcommands()
 			end,
 			desc = "Search YouTube inside the Hub",
 			nargs = "?",
+		},
+		channel = {
+			impl = function()
+				local state = require("yt-player.state").get_current()
+				local track = state.playlist[state.playlist_pos + 1]
+				if track then
+					require("yt-player.ui.hub").show_channel(track)
+				else
+					vim.notify("YT Control: Nothing is playing", vim.log.levels.WARN)
+				end
+			end,
+			desc = "Show more from the current track's channel",
+			require_running = true,
 		},
 		queue = {
 			impl = function(args)
@@ -434,6 +460,7 @@ local suggestions = {
 	seek = { "0", "30", "60", "120", "300" },
 	history = { "clear" },
 	chapter = { "next", "prev" },
+	even_volume = { "toggle", "on", "off" },
 	sleep = { "5m", "10m", "15m", "30m", "1h", "cancel" },
 }
 

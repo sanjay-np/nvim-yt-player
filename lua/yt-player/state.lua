@@ -22,13 +22,16 @@ M.current = {
 	playlist_meta = {},
 	artist_map = {},
 	duration_map = {},
+	channel_map = {},
 	chapters = {},
+	even_volume = false,
 	radio_enabled = true,
 	radio_fetching = false,
 }
 
 function M.setup(config)
 	M.config = config
+	M.current.even_volume = config.even_volume == true
 	if M.config.radio and M.config.radio.enabled ~= nil then
 		M.current.radio_enabled = M.config.radio.enabled ~= false
 	end
@@ -54,10 +57,10 @@ end
 
 --- Keep what is known about a track. mpv's queue only holds URLs, plus titles
 --- for entries it has already opened.
----@param item table { url: string, title?: string, channel?: string, duration?: number }
+---@param item table { url: string, title?: string, channel?: string, channel_url?: string, duration?: number }
 function M.remember(item)
 	local state, url = M.current, item.url
-	for _, name in ipairs({ "playlist_meta", "artist_map", "duration_map" }) do
+	for _, name in ipairs({ "playlist_meta", "artist_map", "duration_map", "channel_map" }) do
 		state[name] = state[name] or {}
 	end
 	local title = item.title
@@ -66,6 +69,9 @@ function M.remember(item)
 	end
 	if item.channel and item.channel ~= "" then
 		state.artist_map[url] = item.channel
+	end
+	if item.channel_url then
+		state.channel_map[url] = { name = item.channel, url = item.channel_url }
 	end
 	local duration = tonumber(item.duration)
 	if duration and duration > 0 then

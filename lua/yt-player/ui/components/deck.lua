@@ -8,6 +8,10 @@ local progress = require("yt-player.ui.components.progress")
 local visualizer = require("yt-player.ui.components.visualizer")
 local chapters = require("yt-player.chapters")
 
+local function volume_label(state)
+	return state.muted and "MUTED" or "VOL " .. math.floor(state.volume or 100) .. "%"
+end
+
 function M.repeat_label(state)
 	return state_mod.repeat_mode(state):upper()
 end
@@ -22,7 +26,7 @@ end
 function M.transport(state, width)
 	local controls = "[b] " .. theme.icon("prev") .. "  [Space] " .. theme.icon(state.playing and "pause" or "play") .. "  " .. theme.icon("next") .. " [n]"
 	local time = utils.format_time(state.position) .. " / " .. ((state.duration or 0) > 0 and utils.format_time(state.duration) or "--:--")
-	local volume = state.muted and "MUTED" or "VOL " .. math.floor(state.volume or 100) .. "%"
+	local volume = volume_label(state)
 	local right = time .. "  " .. volume
 	local sleep = require("yt-player.sleep").status_text()
 	if sleep then right = sleep .. "  " .. right end
@@ -56,7 +60,7 @@ function M.render(state, width, opts)
 	local art = (opts.cover_visible or cover) and {} or visualizer.record(state.playing and style ~= "none", not tall)
 	local controls = "[b] " .. theme.icon("prev") .. "   [Space] " .. theme.icon(state.playing and "pause" or "play") .. "   " .. theme.icon("next") .. " [n]"
 	if text_width < 34 then controls = theme.icon("prev") .. "   [Space] " .. theme.icon(state.playing and "pause" or "play") .. "   " .. theme.icon("next") end
-	local volume = state.muted and "MUTED" or "VOL " .. math.floor(state.volume or 100) .. "%"
+	local volume = volume_label(state) .. (state.even_volume and " EVEN" or "")
 	local settings = string.format("%s  ·  %.2fx  ·  RADIO %s", volume, state.speed or 1, state.radio_enabled and "ON" or "OFF")
 	local sleep = require("yt-player.sleep").status_text()
 	if sleep then settings = settings .. "  ·  " .. sleep end
@@ -83,8 +87,8 @@ function M.render(state, width, opts)
 		local spectrum = visualizer.spectrum(output_inner, spectrum_height, state.playing, style)
 		if style == "none" then spectrum[math.ceil(spectrum_height / 2)] = "VISUALIZER OFF" end
 		for _, row in ipairs(spectrum) do table.insert(output, { row, "YtPlayerActive" }) end
-		local _, gauge = progress.volume_gauge(state.muted and 0 or state.volume, output_inner - 10, state.muted)
-		table.insert(output, { layout.pair(gauge, volume, output_inner), "YtPlayerVolume" })
+		local _, gauge = progress.volume_gauge(state.muted and 0 or state.volume, output_inner - (state.even_volume and 15 or 10), state.muted)
+		table.insert(output, { layout.fit(gauge, output_inner - #volume) .. volume, "YtPlayerVolume" })
 		table.insert(output, { layout.pair("RADIO", state.radio_enabled and "ON" or "OFF", output_inner), "YtPlayerRadio" })
 		table.insert(output, { layout.pair("REPEAT", M.repeat_label(state), output_inner), "YtPlayerMuted" })
 		if tall then table.insert(output, { layout.pair("SPEED", string.format("%.2fx", state.speed or 1), output_inner), "YtPlayerSpeed" }) end

@@ -165,10 +165,18 @@ function M.check()
 		end
 	end
 
+	if config.even_volume and has("mpv") then
+		if vim.fn.system({ "mpv", "--no-config", "--af=help" }):find("loudnorm", 1, true) then
+			r.ok("Even volume is enabled")
+		else
+			r.warn("Even volume is enabled, but this mpv has no loudnorm filter")
+		end
+	end
+
 	r.start("yt-player: data")
 
 	local data = vim.fn.stdpath("data")
-	for _, name in ipairs({ "yt-player-history.json", "yt-player-playlists.json", "yt-player-session.json" }) do
+	for _, name in ipairs({ "yt-player-history.json", "yt-player-playlists.json", "yt-player-session.json", "yt-player-session-previous.json", "yt-player-positions.json" }) do
 		local path = data .. "/" .. name
 		if vim.fn.filereadable(path) == 1 then
 			r.ok("Found " .. path)

@@ -81,8 +81,9 @@ function M.update_duration(url, duration)
 	end
 end
 
---- Clear all history
+--- Clear all history, including the places in long tracks
 function M.clear()
+	require("yt-player.positions").clear()
 	if save({}) then
 		vim.notify("YT Control: History cleared", vim.log.levels.INFO)
 	else

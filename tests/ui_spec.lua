@@ -155,6 +155,7 @@ local function run()
 	check(vim.deep_equal(commands[#commands], { "playlist-play-index", 82 }), "Deck played the wrong item")
 	key(hub.buf_id, "dd")
 	check(vim.deep_equal(commands[#commands], { "playlist-remove", 82 }), "Deck removed the wrong item")
+	state.playlist = tracks
 	key(hub.buf_id, "s")
 	check(saved[#saved].url == tracks[83].url, "Saved the wrong queue track")
 	key(hub.buf_id, "p")
@@ -171,6 +172,41 @@ local function run()
 	api.nvim_win_set_cursor(hub.win_id, { clicked_row, 0 })
 	api.nvim_exec_autocmds("CursorMoved", { buffer = hub.buf_id })
 	check(hub.selection[3] == 51, "Moving the cursor did not update the selected data item")
+
+	-- u brings back what dd removed, on the tab it was removed from.
+	yt.forget_removed() -- by the checks above
+	for _, tab in ipairs({ 1, 3 }) do
+		hub.open(tab)
+		hub.select(60)
+		key(hub.buf_id, "dd")
+		key(hub.buf_id, "dd")
+		check(#state.playlist == 98 and state.playlist[60] == tracks[62], "Removed tracks are still listed")
+		check(hub.selection[tab] == 60 and hub.item_rows[1][60], "Removing a track lost the selection")
+		hub.select(5)
+		local count = #commands
+		hub.open(5)
+		key(hub.buf_id, "u")
+		hub.open(2)
+		key(hub.buf_id, "u")
+		check(#commands == count, "u changed the queue from another tab")
+		hub.open(tab)
+		key(hub.buf_id, "u")
+		check(vim.deep_equal({ commands[#commands - 1], commands[#commands] },
+			{ { "loadfile", tracks[61].filename, "append" }, { "playlist-move", 98, 59 } }), "u sent the wrong commands")
+		check(hub.selection[tab] == 60 and hub.item_rows[1][60], "The restored track is not selected")
+		-- A filter must not hide it.
+		hub.filters[tab] = "track 005"
+		key(hub.buf_id, "u")
+		check(not hub.filters[tab] and hub.selection[tab] == 60, "A filter hides the restored track")
+		check(#state.playlist == 100 and state.playlist[60].filename == tracks[60].filename, "Queue order differs after undoing")
+		count = #commands
+		key(hub.buf_id, "u")
+		check(#commands == count, "u restored more than was removed")
+		state.playlist = tracks
+	end
+	size(80, 24)
+	check(table.concat(api.nvim_buf_get_lines(hub.buf_id, 0, -1, false), "\n"):find("dd Remove  u Undo.-W Save"), "Queue hints are cut off")
+	size(120, 36)
 
 	-- mpv's queue entries carry no length or channel; show and save what we know.
 	local bare = "https://www.youtube.com/watch?v=barebarebar"
@@ -621,6 +657,153 @@ local function run()
 	check(#hub.search_results == 0, "Closed hub accepted a pending response")
 	check(hub.update_timer == nil, "Hub timer leaked")
 
+	-- C lists more from the channel of the selected track.
+	do
+		local find_channel, channel_videos, notify = search.find_channel, search.channel_videos, vim.notify
+		local lookups, pages, notes = {}, {}, {}
+		search.find_channel = function(item, callback)
+			if item.channel_url then return callback({ name = item.channel, url = item.channel_url }) end
+			table.insert(lookups, { item = item, callback = callback })
+			return 4000 + #lookups
+		end
+		search.channel_videos = function(channel, count, offset, callback)
+			table.insert(pages, { channel = channel, count = count, offset = offset, callback = callback })
+		end
+		vim.notify = function(message) table.insert(notes, message) end
+		local function link(id) return { url = "https://www.youtube.com/watch?v=" .. id, title = "Video " .. id, channel = "Some Artist - Topic", duration = 60 } end
+		local function settle(first)
+			vim.wait(100, function() return not (first and hub.search_loading or hub.search_loading_more) end, 5)
+			hub.refresh()
+		end
+		local function screen() return table.concat(fits(hub.win_id, hub.buf_id, true), "\n") end
+		local artist = { name = "Some Artist - Topic", url = "https://www.youtube.com/channel/UCa" }
+		yt.config.search.limit = 3
+		size(120, 36)
+		local queued_track = link("ccccccccccc")
+		state.playlist, state.playlist_pos = { link("bbbbbbbbbbb"), queued_track }, 0
+		state.playlist[1].filename, queued_track.filename = state.playlist[1].url, queued_track.url
+
+		-- Straight from a search result, which knows its channel.
+		hub.open(2)
+		hub.run_search("my query")
+		local result = link("aaaaaaaaaaa")
+		result.channel_url = artist.url
+		requests[#requests].callback({ result, link("ddddddddddd") })
+		settle(true)
+		vim.cmd("stopinsert")
+		api.nvim_set_current_win(hub.win_id)
+		key(hub.buf_id, "C")
+		check(#lookups == 0 and vim.deep_equal(pages[1].channel, artist) and pages[1].count == 3 and pages[1].offset == 0, "Did not list the channel")
+		check(#hub.search_results == 0 and screen():find("Loading videos from “Some Artist”…", 1, true), "Loading a channel is not shown: " .. screen())
+		pages[1].callback({ link("1"), link("2"), link("3") })
+		settle(true)
+		local text = screen()
+		check(text:find("3 videos from “Some Artist”", 1, true) and text:find("CHANNEL VIDEOS", 1, true) and text:find("Video 1", 1, true), "Videos are missing: " .. text)
+		check(api.nvim_get_current_win() == hub.win_id, "C left the list")
+		selection_visible(1, 1)
+		key(hub.buf_id, "a")
+		check(queued[#queued].title == "Video 1", "Could not queue a channel's video")
+
+		-- More of them. YouTube repeats some when their order changes.
+		key(hub.buf_id, "L")
+		check(#pages == 2 and pages[2].offset == 3 and vim.deep_equal(pages[2].channel, artist), "L does not continue with the channel")
+		check(screen():find("Loading more from “Some Artist”…", 1, true), "Loading more is not shown")
+		pages[2].callback({ link("3"), link("4"), link("2") })
+		settle()
+		check(#hub.search_results == 4 and hub.search_results[4].title == "Video 4", "Listed a video twice")
+		key(hub.buf_id, "L")
+		check(pages[3].offset == 6, "Repeated videos hold up the list")
+		pages[3].callback({ link("5") })
+		settle()
+		key(hub.buf_id, "L")
+		check(#pages == 3 and notes[#notes]:find("No more results", 1, true), "The channel has no end")
+
+		-- Searching again leaves the channel.
+		check(hub.search_draft == "my query", "Lost the last search")
+		hub.run_search("other")
+		check(requests[#requests].query == "other" and not hub.search_channel, "Still lists the channel")
+		requests[#requests].callback({ link("6"), link("7"), link("8") })
+		settle(true)
+		check(screen():find("3 results for “other”", 1, true), "Search looks like a channel")
+		hub.load_more_search()
+		check(requests[#requests].query == "other" and requests[#requests].offset == 3 and #pages == 3, "L continues with the wrong list")
+
+		-- From the other tabs. Their tracks need a lookup first.
+		library = { Mine = { link("ppppppppppp") } }
+		tracks = { link("hhhhhhhhhhh") }
+		for _, case in ipairs({ { 1, "bbbbbbbbbbb" }, { 3, "bbbbbbbbbbb" }, { 4, "ppppppppppp" }, { 5, "hhhhhhhhhhh" } }) do
+			hub.open(case[1])
+			if case[1] == 4 then
+				hub.playlist_col = 1
+				local said = #notes
+				key(hub.buf_id, "C")
+				check(hub.active_tab == 4 and #notes == said, "A playlist has no channel")
+				key(hub.buf_id, "l")
+			end
+			hub.select(1)
+			local before = #lookups
+			key(hub.buf_id, "C")
+			check(#lookups == before + 1 and lookups[#lookups].item.title == "Video " .. case[2], "C looked up the wrong track on tab " .. case[1])
+			check(hub.active_tab == 2 and screen():find("Looking for the channel…", 1, true), "Looking for the channel is not shown")
+		end
+		local stale = lookups[#lookups - 1]
+		local count = #pages
+		stale.callback(artist)
+		check(#pages == count, "An outdated lookup replaced the list")
+		lookups[#lookups].callback(artist)
+		check(#pages == count + 1 and screen():find("Loading videos from “Some Artist”…", 1, true), "Did not go on after finding the channel")
+		pages[#pages].callback({})
+		settle(true)
+		check(screen():find("No videos found on this channel.", 1, true), "An empty channel looks like a search")
+		hub.show_channel(link("eeeeeeeeeee"))
+		lookups[#lookups].callback(nil)
+		settle(true)
+		check(screen():find("Could not find the channel of this track.", 1, true) and not hub.search_loading, "A failed lookup is not shown")
+		hub.show_channel(result)
+		pages[#pages].callback({}, "offline")
+		settle(true)
+		check(screen():find("offline", 1, true), "The error is not shown")
+
+		local rest, before = state.playlist, #lookups
+		state.playlist = {}
+		hub.open(3)
+		key(hub.buf_id, "C")
+		check(#lookups == before and hub.active_tab == 3, "C needs a track")
+		state.playlist = rest
+
+		-- Nothing arrives after closing, or stays behind.
+		local stopped, jobstop = {}, vim.fn.jobstop
+		vim.fn.jobstop = function(job) table.insert(stopped, job) end
+		hub.show_channel(link("eeeeeeeeeee"))
+		local id = 4000 + #lookups
+		hub.close()
+		check(vim.tbl_contains(stopped, id), "Closing left the lookup running")
+		vim.fn.jobstop = jobstop
+		count = #pages
+		lookups[#lookups].callback(artist)
+		check(#pages == count and not hub.win_id, "A closed Hub went on loading")
+
+		-- `:YT channel` opens it.
+		hub.show_channel(result)
+		check(hub.win_id and hub.active_tab == 2 and api.nvim_get_current_win() == hub.win_id and api.nvim_get_mode().mode == "n", "The Hub did not open on the list")
+		check(pages[#pages].offset == 0, "Did not start with the newest videos")
+		for _, dimensions in ipairs({ { 160, 48 }, { 100, 28 }, { 80, 24 }, { 60, 20 }, { 40, 14 } }) do
+			size(dimensions[1], dimensions[2])
+			pages[#pages].callback({ link("1") })
+			settle(true)
+			screen()
+		end
+		size(120, 36)
+		hub.close()
+		local shown = #lookups
+		hub.show_channel({ filename = "/music/song.mp3" })
+		check(#lookups == shown and not hub.win_id and notes[#notes]:find("not from a YouTube channel", 1, true), "Looked for a local file's channel")
+		hub.toggle()
+		check(not hub.search_channel, ":YT did not clear the channel")
+		hub.close()
+		search.find_channel, search.channel_videos, vim.notify = find_channel, channel_videos, notify
+	end
+
 	-- Empty views, help, and closing through Neovim's window commands are safe.
 	state.title, state.playing, state.playlist = nil, false, {}
 	tracks, library = {}, {}
@@ -657,6 +840,50 @@ local function run()
 	fits(player.panel.win_id, player.panel.buf_id, false)
 	api.nvim_win_close(player.panel.win_id, true)
 	check(player.panel.win_id == nil and player.panel.update_timer == nil, "Sidebar cleanup failed")
+
+	-- Even volume shows wherever the Deck has room for the volume, next to everything else.
+	do
+		local even_volume, toggled = require("yt-player.even_volume"), 0
+		local toggle, volume, compact_seen = even_volume.toggle, state.volume, false
+		even_volume.toggle = function() toggled = toggled + 1; state.even_volume = not state.even_volume end
+		state.volume, state.even_volume = 100, false
+		require("yt-player.sleep").start(600)
+		-- The key hints take a row more on Neovim 0.9, see transport_line().
+		local compact = vim.fn.has("nvim-0.10") == 1 and 21 or 22
+		for _, dimensions in ipairs({ { 160, 48 }, { 120, 36 }, { 100, 28 }, { 100, 23 }, { 80, 24 }, { 80, compact }, { 60, 22 }, { 40, 22 } }) do
+			size(dimensions[1], dimensions[2])
+			for _, enabled in ipairs({ true, false }) do
+				hub.open(1)
+				state.even_volume = enabled
+				hub.refresh()
+				local text = table.concat(fits(hub.win_id, hub.buf_id, true), "\n")
+				check((text:upper():find("VOL 100% EVEN", 1, true) ~= nil) == enabled,
+					string.format("Even volume %s is wrong at %dx%d:\n%s", enabled, dimensions[1], dimensions[2], text))
+				check(not text:find("▰...", 1, true), "The volume gauge is cut off")
+				compact_seen = compact_seen or text:find("Vol 100% even", 1, true) ~= nil
+				hub.close()
+			end
+		end
+		check(compact_seen, "None of the sizes shows the compact view")
+		require("yt-player.sleep").stop()
+		size(120, 36)
+		hub.open(1)
+		key(hub.buf_id, "e")
+		check(toggled == 1 and vim.wait(500, function()
+			return table.concat(api.nvim_buf_get_lines(hub.buf_id, 0, -1, false)):find("EVEN", 1, true) ~= nil
+		end), "e does not even out the volume in the Hub")
+		key(hub.buf_id, "0")
+		check(vim.deep_equal(commands[#commands], { "seek", 0, "absolute" }), "0 does not start the track over")
+		hub.close()
+		player.open_float()
+		key(player.float.buf_id, "e")
+		player.close_float()
+		player.open_panel()
+		key(player.panel.buf_id, "e")
+		player.close_panel()
+		check(toggled == 3, "e does not even out the volume in the players")
+		even_volume.toggle, state.volume, state.even_volume = toggle, volume, false
+	end
 	size(20, 10)
 	hub.open(2)
 	fits(hub.win_id, hub.buf_id, true)

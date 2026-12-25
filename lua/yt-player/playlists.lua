@@ -174,33 +174,98 @@ function M.save_queue(playlist_name)
 	return M.add_tracks(match or playlist_name, tracks)
 end
 
---- Remove a track or an entire playlist
+-- What was removed, newest last: { name, tracks } for a whole playlist, or
+-- { name, tracks, indices } for a track, which older files can hold twice.
+local removed = {}
+
+--- Remove a track or an entire playlist; undo_remove() brings it back.
 function M.remove_something(playlist_name, track_url)
 	local lists = load()
-	if not lists[playlist_name] then
+	local list = lists[playlist_name]
+	if not list then
 		return false
 	end
 
+	local entry = { name = playlist_name, tracks = list }
 	if track_url then
-		local found = false
-		local filtered = {}
-		for _, item in ipairs(lists[playlist_name]) do
+		local kept = {}
+		entry.tracks, entry.indices = {}, {}
+		for index, item in ipairs(list) do
 			if item.url == track_url then
-				found = true
+				table.insert(entry.tracks, item)
+				table.insert(entry.indices, index)
 			else
-				table.insert(filtered, item)
+				table.insert(kept, item)
 			end
 		end
-		lists[playlist_name] = filtered
-		if found then
-			return save(lists)
-		end
+		if #entry.tracks == 0 then return false end
+		lists[playlist_name] = kept
 	else
-		-- Remove the whole playlist
 		lists[playlist_name] = nil
-		return save(lists)
 	end
-	return false
+	if not save(lists) then return false end
+	table.insert(removed, entry)
+	return true
+end
+
+--- Put back the track or playlist removed last.
+---@return string|nil name  the playlist it is in
+---@return number|nil index  where a track is now
+function M.undo_remove()
+	local entry = removed[#removed]
+	if not entry then
+		vim.notify("YT Control: Nothing to undo", vim.log.levels.INFO)
+		return
+	end
+	local lists, name = load(), entry.name
+	local list = lists[name]
+	if not entry.indices then
+		if list then
+			vim.notify(string.format("YT Control: Rename '%s' first; the deleted playlist has the same name", name), vim.log.levels.WARN)
+			return
+		end
+		lists[name] = entry.tracks
+	else
+		-- Another Neovim may have changed the playlist since.
+		list = list or {}
+		lists[name] = list
+		local present = {}
+		for _, item in ipairs(list) do present[item.url] = true end
+		for i, item in ipairs(entry.tracks) do
+			if not present[item.url] then table.insert(list, math.min(entry.indices[i], #list + 1), item) end
+		end
+	end
+	if not save(lists) then return end
+	table.remove(removed)
+	if not entry.indices then
+		vim.notify(string.format("YT Control: Restored playlist '%s'", name), vim.log.levels.INFO)
+		return name
+	end
+	for index, item in ipairs(list) do
+		if item.url == entry.tracks[1].url then return name, index end
+	end
+end
+
+--- Keep what undo_remove() knows in line with a playlist's new name.
+function M.renamed(old, new)
+	for _, entry in ipairs(removed) do
+		if entry.name == old then entry.name = new end
+	end
+end
+
+--- Swap a track with the one before (-1) or after it (1).
+---@param playlist_name string
+---@param index number
+---@param delta number
+---@param url string  the track expected there, in case the file has changed
+---@return boolean moved
+function M.move_track(playlist_name, index, delta, url)
+	local lists = load()
+	local list = lists[playlist_name] or {}
+	local target = index + delta
+	if not list[index] or list[index].url ~= url or not list[target] then return false end
+	list[index], list[target] = list[target], list[index]
+	return save(lists)
 end
 
 --- Ask for an existing or new playlist
