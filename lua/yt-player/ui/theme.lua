@@ -132,9 +132,16 @@ function M.setup_highlights(theme)
 		end
 	end
 
+	-- Follow links by hand: `link = false` also applies the 'winhighlight' of the
+	-- current window, so a focused player window would report its own colors.
 	local function color(group, key, fallback)
-		local ok, value = pcall(vim.api.nvim_get_hl, 0, { name = group, link = false })
-		return ok and value[key] or fallback
+		for _ = 1, 10 do
+			local ok, value = pcall(vim.api.nvim_get_hl, 0, { name = group })
+			if not ok then break end
+			if not value.link then return value[key] or fallback end
+			group = value.link
+		end
+		return fallback
 	end
 	-- Player windows are transparent, so Normal's background is the one behind the
 	-- text. It is missing in transparent setups and in the stock colors of Neovim

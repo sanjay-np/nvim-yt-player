@@ -11,6 +11,7 @@ jobs:
     name: Headless Verification Tests
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false # report every version, not just the first to fail
       matrix:
         os: [ubuntu-latest, macos-latest]
         neovim_version: [stable, nightly]

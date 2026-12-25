@@ -2627,6 +2627,20 @@ local function run()
 			api.nvim_exec_autocmds("ColorScheme", {})
 			check(accent() == case.expected, "Wrong automatic palette for " .. vim.inspect(case))
 		end
+
+		-- Once drawn, a focused player window has its own Normal. The palette must
+		-- still follow the editor's, also through a link.
+		vim.o.background = "dark"
+		local float = require("yt-player.ui.window").open_float({ width = 20, height = 5 })
+		vim.cmd("redraw!")
+		api.nvim_set_hl(0, "Normal", { bg = 0xffffff })
+		api.nvim_exec_autocmds("ColorScheme", {})
+		check(accent() == light, "A focused player window hid the editor background")
+		api.nvim_set_hl(0, "YtSpecError", { fg = 0x654321 })
+		api.nvim_set_hl(0, "DiagnosticError", { link = "YtSpecError" })
+		api.nvim_exec_autocmds("ColorScheme", {})
+		check(api.nvim_get_hl(0, { name = "YtPlayerError" }).fg == 0x654321, "Ignored a linked theme color")
+		api.nvim_win_close(float.win, true)
 		vim.o.background = original_background
 	end
 
