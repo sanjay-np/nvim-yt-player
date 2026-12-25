@@ -55,6 +55,8 @@ function M.get_statusline()
 		return ""
 	end
 	if not state.title then
+		-- mpv stays open but idle after `:YT stop` or the end of the queue
+		if (state.playlist_pos or 0) < 0 then return "" end
 		return "YT: Waiting..."
 	end
 

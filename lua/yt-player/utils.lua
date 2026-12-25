@@ -127,6 +127,41 @@ function M.ensure_dir(filepath)
 	end
 end
 
+---Serialize read-modify-write cycles on `filepath` across Neovim instances.
+---Best-effort: a lock left behind by a crashed process is broken after two
+---seconds, and `fn` still runs if the lock cannot be acquired.
+---@param filepath string
+---@param fn function
+---@return any result of fn
+function M.with_file_lock(filepath, fn)
+	local uv = vim.uv or vim.loop
+	local lock_path = filepath .. ".lock"
+	M.ensure_dir(lock_path)
+	local fd
+	for _ = 1, 25 do
+		local opened, open_err = uv.fs_open(lock_path, "wx", 384)
+		fd = opened
+		if fd then break end
+		-- Anything other than contention means locking is unavailable here.
+		if open_err and not tostring(open_err):find("EEXIST", 1, true) then break end
+		local stat = uv.fs_stat(lock_path)
+		local mtime = stat and stat.mtime
+		local seconds = type(mtime) == "table" and mtime.sec or mtime
+		if seconds and os.time() - seconds > 2 then
+			uv.fs_unlink(lock_path)
+		end
+		uv.sleep(2)
+	end
+	if not fd then
+		return fn()
+	end
+	local ok, result = pcall(fn)
+	uv.fs_close(fd)
+	uv.fs_unlink(lock_path)
+	if not ok then error(result) end
+	return result
+end
+
 ---Atomically write JSON data to file using a temporary file and rename
 ---@param filepath string
 ---@param data any

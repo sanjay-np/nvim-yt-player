@@ -6,6 +6,17 @@ local uv = vim.uv or vim.loop
 M.timer = nil
 M.deadline = nil -- uv.now() timestamp (ms) when the timer ends
 M.generation = 0
+M.action = nil -- "pause" or "stop", as configured where the timer was set
+M.adopted = false -- true when another Neovim set this timer
+
+-- The timer is shared through mpv, so it still fires if the Neovim that set it
+-- exits first. uv.now() means nothing to other processes; share wall-clock time.
+local shared_deadline = nil
+
+local function wall_ms()
+	local seconds, micros = uv.gettimeofday()
+	return seconds * 1000 + math.floor(micros / 1000)
+end
 
 local function notify(msg, level)
 	require("yt-player.notify").notify(msg, level or "info")
@@ -67,15 +78,16 @@ function M.stop()
 			timer:close()
 		end)
 	end
-	M.deadline = nil
+	M.deadline, M.action, M.adopted, shared_deadline = nil, nil, false, nil
 end
 
---- Cancel an active timer, notifying only when one was running.
+--- Cancel an active timer in every instance, notifying only when one was running.
 ---@return boolean cancelled
 function M.cancel()
 	local active = M.deadline ~= nil
 	M.stop()
 	if active then
+		require("yt-player.mpv").share("sleep", false)
 		notify("Sleep timer cancelled")
 	end
 	return active
@@ -104,9 +116,8 @@ function M.status_text()
 	return "SLEEP " .. require("yt-player.utils").format_time(left)
 end
 
-local function finish()
+local function finish(action)
 	local mpv = require("yt-player.mpv")
-	local action = ((require("yt-player").config or {}).sleep or {}).action or "pause"
 	if not mpv.is_running() or not mpv.ipc_connected then
 		notify("Sleep timer ended")
 		return
@@ -120,19 +131,26 @@ local function finish()
 	end
 end
 
---- Start (or restart) a sleep timer that pauses or stops playback after `seconds`.
----@param seconds number
----@return boolean started
-function M.start(seconds)
-	if type(seconds) ~= "number" or seconds <= 0 then
-		return false
-	end
+--- The first instance to finish clears the shared timer for the others. Wait
+--- briefly before acting: a Neovim resumed from Ctrl-Z runs its overdue timers
+--- before reading that message, and would pause playback again.
+local function fire(generation)
+	vim.defer_fn(function()
+		if generation ~= M.generation then return end
+		local action = M.action
+		M.stop()
+		require("yt-player.mpv").share("sleep", false)
+		finish(action)
+	end, 200)
+end
+
+local function arm(ms, action, adopted)
 	M.stop()
 	local generation = M.generation
-	M.deadline = uv.now() + math.floor(seconds * 1000)
+	M.deadline, M.action, M.adopted = uv.now() + ms, action, adopted
 	-- Poll at most once a second; short timers tick at their own length so
 	-- tests and :YT sleep 1s finish promptly.
-	local interval = math.max(50, math.min(1000, math.floor(seconds * 1000)))
+	local interval = math.max(50, math.min(1000, ms))
 	local timer = uv.new_timer()
 	M.timer = timer
 	timer:start(
@@ -145,10 +163,55 @@ function M.start(seconds)
 			if M.deadline - uv.now() > 0 then
 				return
 			end
-			M.stop()
-			finish()
+			timer:stop()
+			fire(generation)
 		end)
 	)
+end
+
+local function publish()
+	shared_deadline = wall_ms() + (M.deadline - uv.now())
+	require("yt-player.mpv").share("sleep", {
+		deadline = shared_deadline,
+		action = M.action,
+		pid = vim.fn.getpid(),
+	})
+end
+
+--- Follow the timer shared through mpv.
+---@param value table|boolean|nil  false once cleared, nil if never set
+function M.on_shared(value)
+	if type(value) == "table" then
+		local deadline = tonumber(value.deadline)
+		if not deadline or deadline == shared_deadline then return end
+		local left = math.floor(deadline - wall_ms())
+		-- Never act on an old timer that expired before we attached.
+		if left <= 0 then return end
+		arm(left, value.action, value.pid ~= vim.fn.getpid())
+		shared_deadline = deadline
+	elseif value == false then
+		M.stop()
+	elseif M.deadline and not M.adopted then
+		publish() -- set before the player started
+	end
+end
+
+--- The player is gone: forget another instance's timer, but keep our own.
+function M.on_disconnect()
+	if M.adopted then M.stop() end
+	shared_deadline = nil
+end
+
+--- Start (or restart) a sleep timer that pauses or stops playback after `seconds`.
+---@param seconds number
+---@return boolean started
+function M.start(seconds)
+	if type(seconds) ~= "number" or seconds <= 0 then
+		return false
+	end
+	local config = (require("yt-player").config or {}).sleep or {}
+	arm(math.floor(seconds * 1000), config.action or "pause", false)
+	publish()
 	notify("Sleep timer set for " .. require("yt-player.utils").format_time(seconds))
 	return true
 end

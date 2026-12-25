@@ -72,7 +72,8 @@ nvim --headless -u NONE -i NONE -n -c 'set rtp+=.' -c 'lua dofile("tests/ui_spec
 ```
 
 The core regression suite covers playback and persistence logic offline (no mpv,
-yt-dlp, or network): session resume, track-change notifications, corrupt data
+yt-dlp, or network): session resume, track-change notifications, playback
+errors, radio and sleep timer sync between instances, corrupt data
 file recovery, SponsorBlock script refresh, multi-instance attach, radio
 fetches that are cancelled or overtaken by a track change, and player window
 hygiene (no undo history, tabpage-aware toggling, theme refresh):

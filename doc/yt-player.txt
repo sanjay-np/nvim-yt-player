@@ -42,7 +42,7 @@ All commands live under |:YT| with tab completion.
 :YT play [url or query]              Play a URL or search query, or resume.
 :YT pause                            Pause playback.
 :YT toggle                           Toggle play / pause.
-:YT stop                             Stop playback.
+:YT stop                             Stop playback and clear the queue.
 :YT next                             Next track.
 :YT prev                             Previous track.
 :YT mute                             Toggle mute.
@@ -80,6 +80,10 @@ All commands live under |:YT| with tab completion.
 With no argument, `:YT sleep` reports the time remaining. When the timer
 fires it pauses playback by default; set `sleep.action = "stop"` in
 |yt-player-config| to stop playback instead.
+
+All Neovim instances sharing the player share one sleep timer and one radio
+setting (needs mpv 0.36+). The timer still fires if the instance that set it
+exits while another keeps the music playing.
 
 ==============================================================================
 4. HUB KEYMAPS                                            *yt-player-hub-keys*

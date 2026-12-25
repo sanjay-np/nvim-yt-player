@@ -31,7 +31,7 @@ The player opens as a framed terminal music station: an animated record deck, a 
 - ⚡ **Zero-Freeze Asynchronous IPC**: Communicates directly with a background `mpv` process over a local UNIX domain socket. Stream extraction and playback never block your editor or drop keystrokes.
 - ⏩ **Optional SponsorBlock**: Set `sponsorblock = true` to skip sponsor segments, intros, outros, self-promos, and non-music sections so your focus remains uninterrupted (uses `curl`).
 - 📻 **Endless Autoplay Radio**: When the last track starts, Radio queues recommendations from YouTube Mix. If the Mix has no new videos, Radio searches by title and, when available, channel name. It prioritizes results from the same channel and skips videos already in the queue or play history.
-- 👥 **Multi-Instance Sync**: Open Neovim across multiple tmux panes or terminals. They all share one background `mpv`: an instance that finds a player already running attaches to it instead of starting a second one.
+- 👥 **Multi-Instance Sync**: Open Neovim across multiple tmux panes or terminals. They all share one background `mpv`: an instance that finds a player already running attaches to it instead of starting a second one. Radio on/off and the sleep timer apply to all of them (needs mpv 0.36+).
 - 🎛️ **Playback dependencies**: The Lua plugin uses `mpv` and `yt-dlp` for playback. Optional features use `curl` and FFmpeg.
 
 ---
@@ -58,7 +58,7 @@ The player opens as a framed terminal music station: an animated record deck, a 
 - **💾 Session Resume (`:YT resume`)**:
   - The queue, current track, position, volume, speed, and repeat mode are saved when Neovim exits and restored with `:YT resume`.
 - **😴 Sleep Timer (`:YT sleep 30m`)**:
-  - Pause (or stop) playback after a delay (`30`, `30m`, `1h`, `1h30m`, `90s`, or `cancel`). The countdown appears in the Hub transport bar. Set `sleep.action = "stop"` to stop instead of pause.
+  - Pause (or stop) playback after a delay (`30`, `30m`, `1h`, `1h30m`, `90s`, or `cancel`). The countdown appears in the Hub transport bar. Set `sleep.action = "stop"` to stop instead of pause. The timer still fires if you close the Neovim that set it while another keeps the music playing.
 - **✨ Adaptive Themes & Icons**:
   - Fully transparent background support with auto-adaptive palette matching your colorscheme. Supports both Unicode icons and Nerd Font icons (auto-detected via `vim.g.have_nerd_font` or configured explicitly).
 - **📊 Statusline & Lualine Integration**:
@@ -264,7 +264,7 @@ All commands are available under the master `:YT` command with tab completion:
 | `:YT play [url or query]` | Play a URL or search query, or resume paused playback |
 | `:YT pause` | Pause playback |
 | `:YT toggle` | Toggle play / pause |
-| `:YT stop` | Stop playback entirely |
+| `:YT stop` | Stop playback and clear the queue |
 | `:YT next` / `:YT prev` | Skip to next / previous track in queue |
 | `:YT seek <seconds or MM:SS>` | Seek to absolute position (e.g. `:YT seek 90` or `:YT seek 1:30`) |
 | `:YT seek_rel <±seconds>` | Seek relative position (e.g. `:YT seek_rel -10` or `:YT seek_rel 30`) |
@@ -464,7 +464,9 @@ Neovim (Lua) ── UNIX Domain Socket ──➔ mpv ──➔ yt-dlp ──➔ 
 - **Something isn't working?**  
   Run `:checkhealth yt-player` first. It verifies Neovim, `mpv`, `yt-dlp`, `curl`, `ffmpeg`, true-color support, artwork rendering, the mpv/IPC connection, and data files.
 
-- **Tracks skip instantly with no audio?**  
+- **"Could not play …" or tracks skip instantly?**  
+  The error message includes the reason given by `yt-dlp` or `mpv`. After three failures in a row, further errors are hidden until a track plays.
+
   By default, `youtube.player_client = ""` leaves playback client selection to yt-dlp. If YouTube returns HTTP 403, you can try an explicit client list. Results may vary. The setting takes effect when the plugin starts a new mpv process.
   ```lua
   require("yt-player").setup({

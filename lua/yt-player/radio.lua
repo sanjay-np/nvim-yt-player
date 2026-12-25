@@ -1,6 +1,8 @@
 ---@mod yt-player.radio YouTube Autoplay Radio Engine
 local M = {}
 
+local uv = vim.uv or vim.loop
+local utils = require("yt-player.utils")
 local ytdlp = require("yt-player.ytdlp")
 
 M.is_fetching = false
@@ -9,6 +11,38 @@ M.failed_video_ids = {}
 M.cooldown_seconds = 60
 -- Bumped on every fetch and cancel; a callback from an older fetch is ignored
 M.generation = 0
+
+local function claim_path()
+	return vim.fn.stdpath("cache") .. "/nvim-yt-player/radio-claim.json"
+end
+
+--- Every Neovim attached to the shared player sees the last track start. Let
+--- only the first one fetch for it, or each would queue the same tracks.
+--- A claim lapses with the cooldown, or as soon as its owner exits.
+---@param key string  Identifies the queue entry
+---@return boolean claimed
+local function claim_fetch(key)
+	return utils.with_file_lock(claim_path(), function()
+		local pid, now = vim.fn.getpid(), os.time()
+		local claim = utils.read_json_file(claim_path(), {})
+		local age = now - (tonumber(claim.time) or 0)
+		if claim.key == key and type(claim.pid) == "number" and claim.pid ~= pid
+			and age >= 0 and age < (M.cooldown_seconds or 60) and uv.kill(claim.pid, 0) == 0 then
+			return false
+		end
+		utils.atomic_write_json(claim_path(), { key = key, pid = pid, time = now })
+		return true
+	end)
+end
+
+--- Let another instance fetch for the track this one gave up on.
+local function release_claim()
+	utils.with_file_lock(claim_path(), function()
+		if utils.read_json_file(claim_path(), {}).pid == vim.fn.getpid() then
+			os.remove(claim_path())
+		end
+	end)
+end
 
 --- Cancel any active recommendation fetch job
 function M.cancel()
@@ -25,28 +59,49 @@ function M.cancel()
 	M.failed_video_ids = {}
 	local state_mod = require("yt-player.state")
 	local state = state_mod.get_current()
+	if state.radio_fetching then release_claim() end
 	state.radio_fetching = false
+end
+
+local function apply(enabled)
+	require("yt-player.state").get_current().radio_enabled = enabled
+	if enabled then
+		M.failed_video_ids = {}
+		M.check_and_trigger()
+	else
+		M.cancel()
+	end
+	pcall(vim.cmd, "redrawstatus!")
+end
+
+--- Turn radio on or off in every Neovim sharing this player
+---@param enabled boolean
+function M.set(enabled)
+	-- Publish even when unchanged: a client that has only just attached may not
+	-- have received the shared value yet.
+	require("yt-player.mpv").share("radio", enabled)
+	if require("yt-player.state").get_current().radio_enabled == enabled then return end
+	vim.notify("YT Control: 📻 Autoplay Radio: " .. (enabled and "ON" or "OFF"), vim.log.levels.INFO)
+	apply(enabled)
 end
 
 --- Toggle radio mode
 function M.toggle()
-	local state_mod = require("yt-player.state")
-	local state = state_mod.get_current()
-	state.radio_enabled = not state.radio_enabled
-
-	if state.radio_enabled then
-		M.failed_video_ids = {}
-		vim.notify("YT Control: 📻 Autoplay Radio: ON", vim.log.levels.INFO)
-		M.check_and_trigger()
-	else
-		M.cancel()
-		vim.notify("YT Control: 📻 Autoplay Radio: OFF", vim.log.levels.INFO)
-	end
-
-	pcall(vim.cmd, "redrawstatus!")
+	M.set(not require("yt-player.state").get_current().radio_enabled)
 end
 
-M.extract_video_id = require("yt-player.utils").extract_video_id
+--- Follow the setting shared through mpv.
+---@param value boolean|nil  nil when no instance has published one yet
+function M.on_shared(value)
+	local enabled = require("yt-player.state").get_current().radio_enabled
+	if type(value) ~= "boolean" then
+		require("yt-player.mpv").share("radio", enabled)
+	elseif value ~= enabled then
+		apply(value)
+	end
+end
+
+M.extract_video_id = utils.extract_video_id
 
 --- Asynchronously fetch related tracks for a video via yt-dlp Mix list
 ---@param video_id string
@@ -135,6 +190,10 @@ function M.check_and_trigger()
 	local config = require("yt-player").config
 	local limit = math.floor(tonumber(config.radio and config.radio.limit) or 5)
 	if limit < 1 then
+		return
+	end
+
+	if not claim_fetch(video_id .. ":" .. tostring(current_track.id or "")) then
 		return
 	end
 

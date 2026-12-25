@@ -85,6 +85,11 @@ local function run()
 		local prefix = "--ytdl-raw-options-append=extractor-args=youtube:player_client="
 		check(yt.config.youtube.player_client == "" and mpv.start(), "Unexpected default playback client")
 		check(not table.concat(args, " "):find("player_client", 1, true), "Default mpv launch forced a client")
+		check(vim.tbl_contains(args, "--idle=yes"), "mpv would exit without a URL")
+		mpv.mpv_job_id = nil
+		-- Otherwise `:YT stop` and the end of the queue would quit mpv.
+		check(mpv.start("https://youtu.be/aaaaaaaaaaa") and vim.tbl_contains(args, "--idle=yes")
+			and args[#args] == "https://youtu.be/aaaaaaaaaaa", "mpv started with a URL would exit when it stops")
 		mpv.mpv_job_id = nil
 		yt.config.youtube.player_client = "android,tv_simply"
 		check(mpv.start() and vim.tbl_contains(args, prefix .. "android,tv_simply"), "Lost configured playback clients")
@@ -156,6 +161,7 @@ local function run()
 
 	-- Stub the transport for everything below.
 	local sent = {}
+	local shared = {} -- values published to other Neovim instances
 	local last_request
 	mpv.is_running = function()
 		return true
@@ -163,12 +169,109 @@ local function run()
 	mpv.ipc_connected = true
 	mpv.send_command = function(command, request)
 		if request then last_request = request end
+		local name = type(command[2]) == "string" and command[2]:match("^user%-data/yt%-player/(.+)")
+		if name then
+			table.insert(shared, { name = name, value = command[3] })
+			return true
+		end
 		table.insert(sent, command)
 		return true
 	end
 
 	local function event(msg)
 		mpv._handle_ipc_message(vim.json.encode(msg))
+	end
+
+	-- A track that cannot be played says which one and why.
+	do
+		local function log(text, prefix)
+			event({ event = "log-message", prefix = prefix or "ytdl_hook", level = "error", text = text .. "\n" })
+		end
+		local function fail(id, file_error)
+			event({ event = "end-file", reason = "error", playlist_entry_id = id, file_error = file_error or "loading failed" })
+		end
+		local known, unknown = "https://www.youtube.com/watch?v=aaaaaaaaaaa", "https://www.youtube.com/watch?v=bbbbbbbbbbb"
+		state.current.playlist = { { filename = known, id = 1 }, { filename = unknown, id = 2 } }
+		-- The queue may already point at the next track when the failure arrives.
+		state.current.playlist_pos = 1
+		state.current.playlist_meta = { [known] = "Known Song" }
+
+		notes = {}
+		event({ event = "start-file", playlist_entry_id = 1 })
+		log("WARNING: [youtube] harmless")
+		log("ERROR: [youtube] aaaaaaaaaaa: Sign in to confirm you're not a bot")
+		log("youtube-dl failed: unexpected error occurred")
+		fail(1, "unrecognized file format")
+		check(#notes == 1 and notes[1] == "YT Control: Could not play 'Known Song': Sign in to confirm you're not a bot",
+			"Failure did not name the track and yt-dlp's reason: " .. vim.inspect(notes))
+
+		-- Reasons must not leak into the next failure.
+		event({ event = "start-file", playlist_entry_id = 2 })
+		fail(2)
+		check(#notes == 2 and notes[2]:find(unknown, 1, true) and notes[2]:find("loading failed", 1, true),
+			"Failure without a log line lost mpv's reason: " .. vim.inspect(notes))
+
+		-- An offline queue must not raise one error per track.
+		for _ = 1, 5 do fail(2) end
+		check(#notes == 3 and notes[3]:find("further errors are hidden", 1, true), "Repeated failures were not capped")
+		event({ event = "file-loaded" })
+		fail(2)
+		check(#notes == 4, "Failures stayed hidden after a track played")
+		for _ = 1, 5 do fail(2) end
+		notes = {}
+		mpv.load_url(known)
+		log("Cannot open file: No such file or directory", "file")
+		fail(1)
+		check(#notes == 1 and notes[1]:find("No such file", 1, true), "A track the user picked failed silently")
+
+		notes = {}
+		for _, reason in ipairs({ "eof", "stop", "quit", "redirect" }) do
+			event({ event = "end-file", reason = reason, playlist_entry_id = 1 })
+		end
+		check(#notes == 0, "A normal end of file was reported as a failure: " .. vim.inspect(notes))
+		mpv._cleanup_ipc()
+		mpv.ipc_connected = true
+	end
+
+	-- mpv can reject its command-line URL before IPC connects, so the failure
+	-- event is never seen: it is simply idle already.
+	do
+		local running, connect = mpv.is_running, mpv._connect_ipc_with_retry
+		local executable, jobstart = vim.fn.executable, vim.fn.jobstart
+		mpv.is_running = function() return mpv.mpv_job_id ~= nil end
+		mpv._connect_ipc_with_retry = function() end
+		vim.fn.executable = function() return 1 end
+		vim.fn.jobstart = function() return 9002 end
+		notes = {}
+		check(mpv.start("https://youtu.be/ccccccccccc"), "Could not start player for the startup failure test")
+		event({ event = "property-change", name = "idle-active", data = true })
+		event({ event = "property-change", name = "idle-active", data = true })
+		check(#notes == 1 and notes[1]:find("ccccccccccc", 1, true), "Missed a failure during startup: " .. vim.inspect(notes))
+		mpv.mpv_job_id = nil
+		mpv.start("https://youtu.be/ddddddddddd")
+		event({ event = "property-change", name = "idle-active", data = false })
+		event({ event = "property-change", name = "idle-active", data = true })
+		check(#notes == 1, "A track that started was reported as a startup failure")
+		mpv.mpv_job_id = nil
+		mpv.is_running, mpv._connect_ipc_with_retry = running, connect
+		vim.fn.executable, vim.fn.jobstart = executable, jobstart
+		mpv._cleanup_ipc()
+		mpv.ipc_connected = true
+	end
+
+	-- mpv stays open after stopping: nothing to show, and nothing to resume.
+	do
+		state.set_connected(true)
+		event({ event = "property-change", name = "idle-active", data = true })
+		check(yt.statusline() == "", "Idle player still shows in the statusline")
+		sent, notes = {}, {}
+		vim.cmd("YT play")
+		check(#sent == 0 and notes[1]:find("Nothing to resume", 1, true), ":YT play was silent with nothing to resume")
+		-- A queued track has no title until yt-dlp resolves it, but can be unpaused.
+		event({ event = "property-change", name = "playlist-pos", data = 0 })
+		vim.cmd("YT play")
+		check(vim.deep_equal(sent, { { "set_property", "pause", false } }), ":YT play ignored a loading track")
+		state.set_connected(false)
 	end
 
 	-- Apply mpv property feedback between commands, including recovery from both loops being on.
@@ -733,6 +836,61 @@ local function run()
 		vim.cmd("YT radio off")
 		searches[4].callback(related, nil)
 		check(searches[4].killed and #sent == 0 and not state.current.radio_fetching, "Search survived radio off")
+
+		-- Radio on/off is one setting for every Neovim sharing the player.
+		local function radio_event(value)
+			event({ event = "property-change", name = "user-data/yt-player/radio", data = value })
+		end
+		shared, notes = {}, {}
+		state.current.playlist = {}
+		vim.cmd("YT radio on")
+		check(#shared == 1 and shared[1].name == "radio" and shared[1].value == true, "Radio change was not shared")
+		radio_event(true)
+		check(#shared == 1 and #notes == 1, "Echo of our own change was handled as a new one")
+		play("mmmmmmmmmmm")
+		radio.check_and_trigger()
+		check(state.current.radio_fetching, "Radio did not start fetching")
+		radio_event(false)
+		check(not state.current.radio_enabled and not state.current.radio_fetching, "Ignored radio off from another instance")
+		check(#shared == 1, "Following another instance published the setting again")
+		sent = {}
+		fetches[#fetches].callback(related, nil)
+		check(#sent == 0, "Queued tracks after another instance turned radio off")
+		-- The first instance to connect publishes its own setting.
+		radio_event(nil)
+		check(#shared == 2 and shared[2].value == false, "Did not publish the initial radio setting")
+
+		-- Only one instance fetches for a given track.
+		local claim_path = vim.fn.stdpath("cache") .. "/nvim-yt-player/radio-claim.json"
+		local function claim(pid, key, age)
+			utils.atomic_write_json(claim_path, { pid = pid, key = key, time = os.time() - (age or 0) })
+		end
+		local function attempts(id)
+			play(id)
+			state.current.playlist[1].id = 7
+			state.current.radio_enabled, state.current.radio_fetching = true, false
+			radio.failed_video_ids = {}
+			local count = #fetches
+			radio.check_and_trigger()
+			return #fetches - count
+		end
+		local other_pid = vim.fn.jobpid(vim.fn.jobstart({ "sleep", "30" }))
+		claim(other_pid, "ppppppppppp:7")
+		check(attempts("ppppppppppp") == 0 and not state.current.radio_fetching, "Fetched for a track another instance claimed")
+		check(attempts("qqqqqqqqqqq") == 1, "A claim on one track blocked another")
+		check(utils.read_json_file(claim_path, {}).pid == vim.fn.getpid(), "Fetching did not claim the track")
+		radio.cancel()
+		check(vim.fn.filereadable(claim_path) == 0, "Cancelled fetch kept its claim")
+		claim(other_pid, "ppppppppppp:7", radio.cooldown_seconds)
+		check(attempts("ppppppppppp") == 1, "An expired claim blocked radio")
+		radio.cancel()
+		claim(other_pid, "ppppppppppp:7")
+		vim.fn.system({ "kill", tostring(other_pid) })
+		vim.wait(1000, function() return (vim.uv or vim.loop).kill(other_pid, 0) ~= 0 end, 10)
+		check(attempts("ppppppppppp") == 1, "A claim outlived the instance that made it")
+		radio.cancel()
+
+		state.current.radio_enabled = false
 		search.search = real_search
 		yt.config.radio.limit = old_limit
 		radio.get_related_tracks = real_fetch
@@ -839,6 +997,58 @@ local function run()
 		check(vim.wait(1000, function() return #sent > count end, 10), "Stop action timer never fired")
 		check(vim.deep_equal(sent[#sent], { "stop" }), "Sleep timer did not honour sleep.action = stop")
 		yt.config.sleep.action = previous
+		sleep.stop()
+
+		-- The timer is shared, so it survives the Neovim that set it.
+		local function wall_ms()
+			local seconds, micros = (vim.uv or vim.loop).gettimeofday()
+			return seconds * 1000 + math.floor(micros / 1000)
+		end
+		local function sleep_event(value)
+			event({ event = "property-change", name = "user-data/yt-player/sleep", data = value })
+		end
+		shared, notes = {}, {}
+		sleep.start(600)
+		local published = shared[1].value
+		check(shared[1].name == "sleep" and published.action == "pause"
+			and math.abs(published.deadline - wall_ms() - 600000) < 2000, "Timer was not shared: " .. vim.inspect(shared))
+		local generation = sleep.generation
+		sleep_event(published)
+		check(sleep.generation == generation, "Echo of our own timer restarted it")
+		sleep.cancel()
+		check(#shared == 2 and shared[2].value == false, "Cancel was not shared")
+
+		-- Another instance's timer runs here too, with the action chosen there.
+		sent, shared, notes = {}, {}, {}
+		sleep_event({ deadline = wall_ms() + 600000, action = "pause", pid = 1 })
+		check(math.abs(sleep.remaining() - 600) <= 2 and #notes == 0, "Did not follow another instance's timer")
+		sleep_event(false)
+		check(sleep.remaining() == nil, "Timer survived being cancelled in another instance")
+		sleep_event({ deadline = wall_ms() + 100, action = "stop", pid = 1 })
+		check(vim.wait(1500, function() return #sent > 0 end, 10), "Another instance's timer never fired here")
+		check(vim.deep_equal(sent, { { "stop" } }) and shared[#shared].value == false, "Shared timer fired wrongly")
+
+		-- Whoever fires first clears the timer; an overdue one must not pause again.
+		sent = {}
+		sleep_event({ deadline = wall_ms() + 60, action = "pause", pid = 1 })
+		-- Clear it only after our own timer has expired, as after a Ctrl-Z resume.
+		check(vim.wait(1000, function() return sleep.timer and not sleep.timer:is_active() end, 5),
+			"Overdue timer acted without checking for other instances")
+		vim.wait(50, function() return false end) -- the message takes a moment to be read
+		sleep_event(false)
+		sleep_event({ deadline = wall_ms() - 5000, action = "pause", pid = 1 })
+		vim.wait(400, function() return false end)
+		check(#sent == 0 and sleep.remaining() == nil, "An already handled timer paused playback again")
+
+		-- When the player goes away, keep our timer but drop a borrowed one.
+		sleep_event({ deadline = wall_ms() + 600000, action = "pause", pid = 1 })
+		sleep.on_disconnect()
+		check(sleep.remaining() == nil, "Kept another instance's timer without its player")
+		sleep.start(600)
+		sleep.on_disconnect()
+		shared = {}
+		sleep_event(nil)
+		check(sleep.remaining() ~= nil and #shared == 1 and shared[1].name == "sleep", "Own timer was not shared with a new player")
 		sleep.stop()
 	end
 

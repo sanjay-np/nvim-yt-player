@@ -58,6 +58,11 @@ local function build_subcommands()
 						vim.notify("YT Control: mpv is not running. Play a track/URL first.", vim.log.levels.WARN)
 						return
 					end
+					local state = yt().get_state()
+					if state.connected and (state.playlist_pos or 0) < 0 then
+						vim.notify("YT Control: Nothing to resume. Play a track/URL first.", vim.log.levels.WARN)
+						return
+					end
 					yt().command({ "set_property", "pause", false })
 				end
 			end,
@@ -307,16 +312,11 @@ local function build_subcommands()
 		radio = {
 			impl = function(args)
 				args = vim.trim(args or ""):lower()
-				local state = require("yt-player.state").get_current()
+				-- Radio is shared by every Neovim attached to the player
+				require("yt-player.mpv").attach_if_running()
 				local radio = require("yt-player.radio")
-				if args == "on" then
-					if not state.radio_enabled then
-						radio.toggle()
-					end
-				elseif args == "off" then
-					if state.radio_enabled then
-						radio.toggle()
-					end
+				if args == "on" or args == "off" then
+					radio.set(args == "on")
 				else
 					radio.toggle()
 				end
@@ -333,6 +333,8 @@ local function build_subcommands()
 		sleep = {
 			impl = function(args)
 				local sleep = require("yt-player.sleep")
+				-- The timer is shared by every Neovim attached to the player
+				require("yt-player.mpv").attach_if_running()
 				args = vim.trim(args or ""):lower()
 				if args == "" then
 					local left = sleep.remaining()

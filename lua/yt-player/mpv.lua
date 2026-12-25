@@ -36,6 +36,32 @@ local entry_id, pending_seek, pending_title
 local pending_track, metadata_ready, real_title_seen, track_title
 local track_seq = 0
 
+-- Error log lines for the current file. yt-dlp's reason for a failure arrives
+-- here just before the end-file event, which only carries a generic error.
+local load_errors = {}
+-- URL given to mpv on its command line, until IPC shows what became of it.
+local startup_url
+-- An offline queue fails track after track; stop notifying after a few in a row.
+local MAX_REPORTED_FAILURES = 3
+local failures = 0
+
+-- Properties stored in mpv itself, so every attached Neovim sees one value.
+-- Needs mpv 0.36+; on older versions each instance keeps its own.
+local SHARED_PREFIX = "user-data/yt-player/"
+local shared_handlers = {
+	[SHARED_PREFIX .. "radio"] = "yt-player.radio",
+	[SHARED_PREFIX .. "sleep"] = "yt-player.sleep",
+}
+
+--- Publish a value to every Neovim attached to this player.
+---@param name string  "radio" or "sleep"
+---@param value any
+function M.share(name, value)
+	if M.is_running() then
+		M.send_command({ "set_property", SHARED_PREFIX .. name, value })
+	end
+end
+
 --- Seek once on file-loaded, never on a later replay of the same queue entry.
 function M.load_with_seek(filename, mode, position)
 	request_id_counter = request_id_counter + 1
@@ -54,35 +80,8 @@ local function write_registry(data)
 	yt_utils.atomic_write_json(M.client_registry_path, data)
 end
 
---- Serialize registry read-modify-write cycles across Neovim instances.
---- Best-effort: a lock left behind by a crashed process is broken after two
---- seconds, and the update still runs if the lock cannot be acquired.
 local function with_registry_lock(fn)
-	local lock_path = M.client_registry_path .. ".lock"
-	yt_utils.ensure_dir(lock_path)
-	local fd
-	for _ = 1, 25 do
-		local opened, open_err = uv.fs_open(lock_path, "wx", 384)
-		fd = opened
-		if fd then break end
-		-- Anything other than contention means locking is unavailable here.
-		if open_err and not tostring(open_err):find("EEXIST", 1, true) then break end
-		local stat = uv.fs_stat(lock_path)
-		local mtime = stat and stat.mtime
-		local seconds = type(mtime) == "table" and mtime.sec or mtime
-		if seconds and os.time() - seconds > 2 then
-			uv.fs_unlink(lock_path)
-		end
-		uv.sleep(2)
-	end
-	if not fd then
-		return fn()
-	end
-	local ok, result = pcall(fn)
-	uv.fs_close(fd)
-	uv.fs_unlink(lock_path)
-	if not ok then error(result) end
-	return result
+	return yt_utils.with_file_lock(M.client_registry_path, fn)
 end
 
 local function cleanup_registry()
@@ -327,12 +326,13 @@ function M.start(url)
 		end
 	end
 
+	-- Stay alive after `:YT stop`, a failed track or the end of the queue. Without
+	-- this, mpv exits in those cases when it was started with a URL.
+	table.insert(cmd, "--idle=yes")
+
 	-- If we have a URL, pass it directly so playback starts immediately
-	-- Otherwise start in idle mode
 	if url then
 		table.insert(cmd, url)
-	else
-		table.insert(cmd, "--idle=yes")
 	end
 
 	local stderr_lines = {}
@@ -375,6 +375,8 @@ function M.start(url)
 		M.mpv_job_id = nil
 		return false
 	end
+
+	startup_url = url
 
 	-- Wait briefly for socket to be created by mpv, then connect IPC
 	M._connect_ipc_with_retry(0)
@@ -456,6 +458,9 @@ function M._connect_ipc_with_retry(attempt)
 				state_mod.set_connected(true)
 				vim.notify("YT Control: Connected to mpv", vim.log.levels.INFO)
 
+				-- Report why a track fails (see load_errors)
+				M.send_command({ "request_log_messages", "error" })
+
 				-- Enable property observers
 				M.send_command({ "observe_property", 14, "idle-active" })
 				M.send_command({ "observe_property", 1, "time-pos" })
@@ -471,6 +476,8 @@ function M._connect_ipc_with_retry(attempt)
 				M.send_command({ "observe_property", 11, "loop-file" })
 				M.send_command({ "observe_property", 12, "loop-playlist" })
 				M.send_command({ "observe_property", 13, "metadata" })
+				M.send_command({ "observe_property", 15, SHARED_PREFIX .. "radio" })
+				M.send_command({ "observe_property", 16, SHARED_PREFIX .. "sleep" })
 
 				-- Fetch initial properties directly to populate the UI state immediately
 				local function fetch_prop(prop_name)
@@ -635,6 +642,49 @@ local function known_artist(current, url, allow_metadata)
 	end
 end
 
+--- The most useful line mpv logged for a failed file: yt-dlp's own error if
+--- there is one, otherwise the first error, otherwise mpv's generic reason.
+local function failure_reason(file_error)
+	local reason
+	for _, text in ipairs(load_errors) do
+		local ytdlp_error = text:match("^ERROR:%s*(.+)")
+		if ytdlp_error then
+			-- Drop the "[youtube] <id>: " prefix; the track is already named.
+			reason = ytdlp_error:gsub("^%[[^%]]+%]%s*[%w_%-]+:%s*", "")
+			break
+		elseif not reason and not text:match("^WARNING:") then
+			reason = text
+		end
+	end
+	return yt_utils.safe_truncate(reason or file_error or "unknown error", 200)
+end
+
+--- Tell the user which track could not be played, and why.
+---@param url string
+---@param file_error string|nil  mpv's generic reason
+local function report_failure(url, file_error)
+	failures = failures + 1
+	if failures > MAX_REPORTED_FAILURES then return end
+	local title = (state_mod.get_current().playlist_meta or {})[url]
+	if not state_mod.is_track_title(title) then
+		title = url:gsub("^ytdl://ytsearch%d*:", "")
+	end
+	local msg = string.format("YT Control: Could not play '%s': %s", title, failure_reason(file_error))
+	if failures == MAX_REPORTED_FAILURES then
+		msg = msg .. "\nMore tracks are failing; further errors are hidden until one plays."
+	end
+	vim.notify(msg, vim.log.levels.ERROR)
+end
+
+--- URL of a queue entry by mpv's entry ID, falling back to the current track.
+local function entry_url(id)
+	local current = state_mod.get_current()
+	for _, item in ipairs(id and current.playlist or {}) do
+		if item.id == id and item.filename then return item.filename end
+	end
+	return active_url(current)
+end
+
 --- Record and notify for a real title once its artist is available.
 local function finish_pending_track(track)
 	if not track or track ~= pending_track then return end
@@ -692,14 +742,21 @@ function M._handle_ipc_message(line)
 
 	if prop_data == vim.NIL then prop_data = nil end
 	if prop_name then
+		if shared_handlers[prop_name] then
+			require(shared_handlers[prop_name]).on_shared(prop_data)
+			return
+		end
 		if prop_name == "idle-active" then
 			idle = prop_data == true
 			if idle then
+				-- Already idle on connect: the track failed before we could see why.
+				if startup_url then report_failure(startup_url) end
 				pending_track = nil
 				track_seq = track_seq + 1
 				pending_title, real_title_seen, metadata_ready = nil, false, false
 				state_mod.set_idle()
 			end
+			startup_url = nil
 			return
 		end
 		-- Special case: "pause" is inverted to "playing"
@@ -772,8 +829,13 @@ function M._handle_ipc_message(line)
 				end)
 			end
 		end
+	elseif msg.event == "log-message" then
+		if #load_errors < 20 and type(msg.text) == "string" and vim.trim(msg.text) ~= "" then
+			load_errors[#load_errors + 1] = vim.trim(msg.text)
+		end
 	elseif msg.event == "start-file" then
 		idle = false
+		load_errors = {}
 		entry_id = msg.playlist_entry_id
 		-- media-title can arrive before the playlist changes, or for a skipped file.
 		pending_title = ""
@@ -782,6 +844,7 @@ function M._handle_ipc_message(line)
 		metadata_ready, real_title_seen = false, false
 	elseif msg.event == "file-loaded" then
 		idle = false
+		load_errors, failures = {}, 0
 		local fallback = pending_title
 		pending_title = nil
 		-- Untagged local files keep their pre-load filename, so mpv may not emit
@@ -811,6 +874,10 @@ function M._handle_ipc_message(line)
 			state_mod.update({ playing = not last_pause })
 		end
 	elseif msg.event == "end-file" then
+		startup_url = nil
+		if msg.reason == "error" then
+			report_failure(entry_url(msg.playlist_entry_id), msg.file_error)
+		end
 		if pending_seek and pending_seek.id and pending_seek.id == msg.playlist_entry_id then
 			pending_seek = nil
 		elseif pending_seek and not pending_seek.id
@@ -931,6 +998,7 @@ function M.load_url(url)
 	end
 
 	pending_seek = nil
+	failures = 0 -- the user asked for this track, so always report its failure
 	if not M.is_running() then
 		if not M.start(url) then return false end
 	elseif not M.send_command({ "loadfile", url, "replace" }) then
@@ -954,6 +1022,7 @@ function M._cleanup_ipc()
 	if state_mod.get_current().radio_fetching then
 		require("yt-player.radio").cancel()
 	end
+	require("yt-player.sleep").on_disconnect()
 	if M.ipc_pipe then
 		pcall(function()
 			M.ipc_pipe:read_stop()
@@ -972,6 +1041,7 @@ function M._cleanup_ipc()
 	pending_track, track_title = nil, nil
 	track_seq = track_seq + 1
 	metadata_ready, real_title_seen = false, false
+	load_errors, failures, startup_url = {}, 0, nil
 	M.request_map = {}
 	M.current_url = ""
 	-- Commands queued for a player that is gone must not replay into the next one
