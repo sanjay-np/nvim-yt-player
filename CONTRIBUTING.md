@@ -96,7 +96,7 @@ nvim --headless -u NONE -i NONE -n -c 'set rtp+=.' -c 'lua dofile("tests/core_sp
 
 ## 🚀 Submitting Pull Requests
 
-1. Fork the repository and create your branch from `master`.
+1. Fork the repository and create your branch from `main`.
 2. Commit your changes with clear, descriptive commit messages.
 3. Run the headless verification tests locally.
 4. Open a Pull Request on GitHub using the provided PR template.

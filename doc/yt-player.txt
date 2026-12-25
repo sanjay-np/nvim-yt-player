@@ -304,6 +304,7 @@ Placeholders for `statusline.format`:
   `{title}`     Track title (truncated per config)
   `{artist}`    Channel / uploader
   `{album}`     Album name, if available
+  `{chapter}`   Current chapter's title, empty if the track has no chapters
   `{position}`  Current position (e.g. 2:45)
   `{duration}`  Track duration (e.g. 4:10)
   `{progress}`  Progress bar
