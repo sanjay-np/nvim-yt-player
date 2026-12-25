@@ -14,6 +14,7 @@ M.is_external_client = false
 M.current_url = ""
 
 M.shutting_down = false
+M.version = nil -- e.g. "mpv v0.42.0", known once connected
 
 -- IPC buffer (mpv sends JSON strings separated by newlines)
 local ipc_buffer = ""
@@ -486,6 +487,7 @@ function M._connect_ipc_with_retry(attempt)
 					M.send_command({ "get_property", prop_name }, request_id_counter)
 				end
 
+				fetch_prop("mpv-version")
 				fetch_prop("idle-active")
 				fetch_prop("playlist")
 				fetch_prop("playlist-pos")
@@ -746,6 +748,10 @@ function M._handle_ipc_message(line)
 			require(shared_handlers[prop_name]).on_shared(prop_data)
 			return
 		end
+		if prop_name == "mpv-version" then
+			M.version = prop_data
+			return
+		end
 		if prop_name == "idle-active" then
 			idle = prop_data == true
 			if idle then
@@ -798,6 +804,7 @@ function M._handle_ipc_message(line)
 				end
 			end
 			if active_url ~= "" then
+				state_mod.remember({ url = active_url, duration = prop_data })
 				pcall(function()
 					require("yt-player.history").update_duration(active_url, prop_data)
 				end)
@@ -988,6 +995,13 @@ function M.send_command(command_list, request_id)
 	return written and request ~= nil
 end
 
+--- Whether `loadfile` accepts "insert-next" (mpv 0.38+). Assume a recent mpv
+--- when the version is unknown, as in development builds.
+function M.can_insert_next()
+	local major, minor = tostring(M.version or ""):match("(%d+)%.(%d+)")
+	return not major or tonumber(major) > 0 or tonumber(minor) >= 38
+end
+
 --- High-level control function: Load URL
 function M.load_url(url)
 	-- Sanitize URL to prevent command injection
@@ -1043,6 +1057,7 @@ function M._cleanup_ipc()
 	metadata_ready, real_title_seen = false, false
 	load_errors, failures, startup_url = {}, 0, nil
 	M.request_map = {}
+	M.version = nil
 	M.current_url = ""
 	-- Commands queued for a player that is gone must not replay into the next one
 	pending_commands = {}

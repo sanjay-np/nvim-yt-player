@@ -46,15 +46,15 @@ The player opens as a framed terminal music station: an animated record deck, a 
   - `:YT mini` — Toggles a floating **Mini HUD** in the top-right corner with the current track’s cover art, playback progress, visualizer, and next-track preview.
   - `:YT player` — Toggles a docked sidebar panel with the same deck and framed queue.
 - **🔍 YouTube Search with Instant Preview (`:YT search`)**:
-  - Search YouTube directly from Neovim. Browse titles, channels, and track durations. Track Details shows the selected video's publication date when available. Play immediately (`<CR>`), append to queue (`a`), save to playlist (`s`), or paginate for more results (`L`).
+  - Search YouTube directly from Neovim. Browse titles, channels, and track durations. Track Details shows the selected video's publication date when available. Play immediately (`<CR>`), play next (`P`), append to queue (`a`), save to playlist (`s`), or paginate for more results (`L`).
 - **📝 Interactive Table Queue Editor (`:YT queue_edit`)**:
-  - Reorder tracks interactively with `J`/`K`, remove with `dd`, or shuffle the entire queue with `S`. Currently playing track is highlighted in bold green.
+  - Reorder tracks interactively with `J`/`K`, play one next with `P`, remove with `dd`, or shuffle the entire queue with `S`. Save the whole queue as a playlist with `W`. Currently playing track is highlighted in bold green.
 - **📁 Master-Detail Playlists Manager (`:YT playlists`)**:
   - Browse local playlists and their tracks across two panes (or toggle with `Tab`). Create (`N`), rename (`r`), play (`<CR>`), queue (`a`), or remove tracks/playlists (`dd` with confirmation).
 - **🕐 Play History Timeline (`:YT history`)**:
   - Persistent timeline with relative timestamps (`5m ago`, `2h ago`), instant replay, and one-key queueing. Clear history anytime with `:YT history clear` (or `:YT history_clear`).
 - **🎵 Rapid Playlist Ingestion (`:YT queue_playlist`)**:
-  - Ingest and parse entire YouTube playlists (100+ tracks) asynchronously in the background. Playback starts right away if nothing is playing.
+  - Ingest and parse entire YouTube playlists (100+ tracks) asynchronously in the background. Playback starts right away if nothing is playing. To keep an imported playlist, save the queue with `W` or `:YT queue_save`.
 - **💾 Session Resume (`:YT resume`)**:
   - The queue, current track, position, volume, speed, and repeat mode are saved when Neovim exits and restored with `:YT resume`.
 - **😴 Sleep Timer (`:YT sleep 30m`)**:
@@ -211,7 +211,9 @@ When inside the unified Hub window, navigate and control playback with the follo
 | `h` / `l` | Seek ±5s (relative) / switch playlist pane |
 | `/` or `i` | Focus YouTube search input (switches to Search tab) |
 | `a` / `A` / `<C-a>` | Contextual queue: queue search result, playlist track, or history item; save active queue track |
+| `P` | Play the selection right after the current track (search result, history item, playlist track, whole playlist, or queue track) |
 | `s` | Save selected track to a local playlist |
+| `W` | Save the whole queue as a playlist (Deck and Queue tabs). Choosing an existing playlist adds only the tracks it doesn't have |
 | `dd` | Remove item from queue / delete playlist (with confirmation) |
 | `J` / `K` | Move selected track down / up in queue |
 | `S` | Shuffle queue |
@@ -278,7 +280,9 @@ All commands are available under the master `:YT` command with tab completion:
 | `:YT player` | Toggle docked player sidebar panel |
 | `:YT mini` | Toggle top-right floating Mini HUD |
 | `:YT search [query]` | Open search tab inside the Hub (with optional query) |
-| `:YT queue <url>` | Append track URL to active queue |
+| `:YT queue <url or query>` | Append a track to the active queue |
+| `:YT play_next <url or query>` | Play a URL or search query right after the current track |
+| `:YT queue_save [name]` | Save the whole queue as a playlist, or add its new tracks to an existing one. Without a name, choose from a list |
 | `:YT queue_edit` | Open interactive queue editor inside the Hub (Tab 3) |
 | `:YT queue_playlist <url>` | Parse and append an entire YouTube playlist |
 | `:YT playlists [name]` | Open the playlist manager (Tab 4). `:YT playlists Late Night` selects **Late Night** without starting playback. |

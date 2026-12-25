@@ -265,12 +265,11 @@ local resolving_titles = {}
 local retry_after = {}
 local active_lookups = 0
 
----Resolve a clean, human-readable title for a playlist item or URL
----Eliminates raw YouTube links by checking metadata, history, playlists, or querying yt-dlp in the background
+---Title of a playlist item or URL from metadata, history or playlists.
 ---@param item table|string { title, filename, url }
 ---@param state table|nil
----@return string title
-function M.resolve_title(item, state)
+---@return string|nil title  nil when it would have to be looked up
+function M.known_title(item, state)
 	local raw_title = nil
 	local url = nil
 
@@ -290,7 +289,7 @@ function M.resolve_title(item, state)
 	end
 
 	if not url or url == "" then
-		return "Unknown Track"
+		return nil
 	end
 
 	-- Check title_cache
@@ -368,7 +367,30 @@ function M.resolve_title(item, state)
 				end
 			end
 		end
+	end
+	return nil
+end
 
+---Resolve a clean, human-readable title for a playlist item or URL
+---Eliminates raw YouTube links by checking metadata, history, playlists, or querying yt-dlp in the background
+---@param item table|string { title, filename, url }
+---@param state table|nil
+---@return string title
+function M.resolve_title(item, state)
+	state = state or require("yt-player.state").get_current()
+	local known = M.known_title(item, state)
+	if known then
+		return known
+	end
+
+	local url = item
+	if type(item) == "table" then url = item.filename or item.url end
+	if type(url) ~= "string" or url == "" then
+		return "Unknown Track"
+	end
+
+	local vid_id = M.extract_video_id(url)
+	if vid_id then
 		-- A redraw can expose a whole page of uncached tracks. Bound concurrent
 		-- lookups and avoid respawning a failed lookup on every refresh.
 		if not resolving_titles[vid_id] and active_lookups < 3

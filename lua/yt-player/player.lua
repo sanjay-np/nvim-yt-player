@@ -69,13 +69,14 @@ local function build_player_content(state, width, panel, cover_id)
 		local limit = M.config.queue_display_limit or M.config.queue_limit or 5
 		for index = current, math.min(#queue, current + limit - 1) do
 			local item = queue[index]
-			local duration = (item.duration or 0) > 0 and utils.format_time(item.duration) or ""
+			local length = state_mod.track_duration(item)
+			local duration = length > 0 and utils.format_time(length) or ""
 			local row = layout.track(index, utils.resolve_title(item, state), duration, inner, index == current and theme.icon("playing") or " ")
 			add(layout.inset(row, available), index == current and "YtPlayerPlaying" or "YtPlayerText")
 		end
 		add(layout.rule(available, nil, nil, true), "YtPlayerFrame")
 	elseif not panel and queue[current + 1] then
-		add(layout.pair("NEXT  " .. utils.resolve_title(queue[current + 1], state), utils.format_time(queue[current + 1].duration), available), "YtPlayerMuted")
+		add(layout.pair("NEXT  " .. utils.resolve_title(queue[current + 1], state), utils.format_duration(math.floor(state_mod.track_duration(queue[current + 1]))), available), "YtPlayerMuted")
 	end
 	if panel then
 		add()

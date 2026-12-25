@@ -11,8 +11,8 @@ local deck = require("yt-player.ui.components.deck")
 local tabs = { "Deck", "Search", "Queue", "Playlists", "History" }
 
 local function duration(item)
-	local value = tonumber(item.duration or item.length_sec)
-	return value and value > 0 and utils.format_time(value) or ""
+	local value = state_mod.track_duration(item)
+	return value > 0 and utils.format_time(value) or ""
 end
 
 local function relative_time(timestamp)
@@ -115,10 +115,10 @@ function M.render(hub, width, height, cover)
 
 	local function render_queue(queue, selected, hints)
 		local total = 0
-		for _, item in ipairs(queue) do total = total + (tonumber(item.duration or item.length_sec) or 0) end
+		for _, item in ipairs(queue) do total = total + state_mod.track_duration(item) end
 		local summary = #queue .. " TRACKS" .. (total > 0 and " · " .. utils.format_time(total) or "")
 		body(layout.rule(content_width, "PLAYBACK QUEUE", summary), "YtPlayerFrame")
-		if hints then body(layout.inset("Enter Play   J/K Move   dd Remove   S Shuffle", content_width), "YtPlayerKeyHint") end
+		if hints then body(layout.inset("Enter Play   P Next   J/K Move   dd Remove   S Shuffle   W Save all", content_width), "YtPlayerKeyHint") end
 		local inner = math.max(1, content_width - 4)
 		body(layout.inset(layout.track_columns(nil, "TITLE", "ARTIST", "TIME", inner), content_width), "YtPlayerMuted")
 		if #queue == 0 then

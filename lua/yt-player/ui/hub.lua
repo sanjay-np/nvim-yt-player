@@ -355,10 +355,10 @@ end
 
 local hints = {
 	" [Space] Pause  [/] Search  [Enter] Play  [?] Help  [q] Close ",
-	" [Enter] Play  [a] Queue  [s] Save  [i] Search  [L] More  [?] Help ",
-	" [Enter] Play  [J/K] Move  [dd] Remove  [S] Shuffle  [?] Help ",
-	" [Tab] Pane  [Enter] Play  [a] Queue  [N] New  [?] Help ",
-	" [Enter] Replay  [a] Queue  [s] Save  [?] Help  [q] Close ",
+	" [Enter] Play  [P] Next  [a] Queue  [s] Save  [L] More  [?] Help ",
+	" [Enter] Play  [P] Next  [dd] Remove  [W] Save all  [?] Help ",
+	" [Tab] Pane  [Enter] Play  [P] Next  [a] Queue  [?] Help ",
+	" [Enter] Replay  [P] Next  [a] Queue  [s] Save  [?] Help ",
 }
 
 local date_request
@@ -445,7 +445,9 @@ function M.show_help()
 		"  SELECTION",
 		"  Enter                   Play selected track / playlist",
 		"  a                       Queue selection (Deck/Queue: save)",
+		"  P                       Play selected track / playlist next",
 		"  s                       Save selected track to a playlist",
+		"  W                       Save the whole queue as a playlist",
 		"  dd                      Remove queue / playlist selection",
 		"  J/K / S                 Move queue track / shuffle queue",
 		"  L                       Load more search results",
@@ -544,10 +546,8 @@ local function setup_hub_keymaps()
 	vim.keymap.set("n", "s", function()
 		local _, item = get_selected_index()
 		if type(item) == "table" and (item.url or item.filename) then
-			require("yt-player.playlists").prompt_save({
-				url = item.url or item.filename, title = utils.resolve_title(item),
-				duration = item.duration, channel = item.channel,
-			})
+			local playlists = require("yt-player.playlists")
+			playlists.prompt_save(playlists.describe(item))
 		end
 	end, o)
 
@@ -635,12 +635,8 @@ local function setup_hub_keymaps()
 		if M.active_tab == 1 or M.active_tab == 3 then
 			local _, item = get_selected_index()
 			if item then
-				local clean_t = utils.resolve_title(item)
-				require("yt-player.playlists").prompt_save({
-					url = item.filename or item.url,
-					title = clean_t,
-					duration = item.duration,
-				})
+				local playlists = require("yt-player.playlists")
+				playlists.prompt_save(playlists.describe(item))
 			end
 		elseif M.active_tab == 2 then
 			local _, item = get_selected_index()
@@ -674,6 +670,50 @@ local function setup_hub_keymaps()
 		end
 	end
 	for _, key in ipairs({ "a", "A", "<C-a>" }) do vim.keymap.set("n", key, append_selection, o) end
+
+	-- Play the selection right after the current track
+	vim.keymap.set("n", "P", function()
+		local index, item = get_selected_index()
+		if not item then return end
+		local name = type(item) == "string" and item or utils.resolve_title(item)
+		if M.active_tab == 1 or M.active_tab == 3 then
+			local tab, current = M.active_tab, state_mod.get_current().playlist_pos or 0
+			local command
+			if current < 0 then
+				command = { "playlist-play-index", index - 1 } -- nothing to come after
+			elseif index - 1 == current then
+				vim.notify("YT Player: This track is already playing", vim.log.levels.INFO)
+				return
+			elseif index - 1 ~= current + 1 then
+				command = { "playlist-move", index - 1, current + 1 }
+				-- Keep the moved track selected; it shifts the current one if it was above it.
+				M.selection[tab] = index - 1 < current and current + 1 or current + 2
+			end
+			if command and not require("yt-player.mpv").send_command(command) then return end
+		else
+			local tracks = { item }
+			if type(item) == "string" then
+				tracks = require("yt-player.playlists").get_all()[item] or {}
+				if #tracks == 0 then
+					vim.notify("YT Player: Playlist is empty", vim.log.levels.WARN)
+					return
+				end
+			end
+			local queued = require("yt-player").play_next(tracks)
+			if queued < #tracks then
+				vim.notify(string.format("YT Player: Could only queue %d of %d tracks", queued, #tracks), vim.log.levels.ERROR)
+				return
+			end
+		end
+		vim.notify(string.format("YT Player: Playing next '%s'", utils.safe_truncate(name, 35)), vim.log.levels.INFO)
+		vim.defer_fn(M.refresh, 200)
+	end, o)
+
+	vim.keymap.set("n", "W", function()
+		if M.active_tab == 1 or M.active_tab == 3 then
+			require("yt-player.playlists").prompt_save_queue()
+		end
+	end, o)
 
 	-- Load more search results 'L' on Search tab
 	vim.keymap.set("n", "L", function()
@@ -860,28 +900,18 @@ function M.open_playlists(name)
 	M.open(4)
 	if not name or name == "" then return end
 
-	-- Earlier words may differ in case after completion. Prefer an exact name.
-	local index, ambiguous
-	local lower = name:lower()
-	for i, candidate in ipairs(M.playlist_names) do
-		if candidate == name then
-			index, ambiguous = i, false
-			break
-		elseif candidate:lower() == lower then
-			ambiguous = index ~= nil
-			index = i
-		end
-	end
+	-- Earlier words may differ in case after completion.
+	local match, ambiguous = require("yt-player.playlists").find_name(name)
 	if ambiguous then
 		vim.notify("YT Control: Ambiguous playlist name '" .. name .. "'", vim.log.levels.WARN)
 		return
-	elseif not index then
+	elseif not match then
 		vim.notify("YT Control: Playlist not found '" .. name .. "'", vim.log.levels.WARN)
 		return
 	end
 	M.playlist_col = 1
 	M.selected_pl_track_idx = 1
-	M.select(index)
+	M.select(vim.fn.index(M.playlist_names, match) + 1)
 end
 
 local is_closing = false

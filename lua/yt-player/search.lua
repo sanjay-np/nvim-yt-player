@@ -65,12 +65,10 @@ function M.fetch_playlist(url)
 			vim.notify("YT Control: Finished queuing playlist!", vim.log.levels.INFO)
 		end
 	end, function(items)
-		local state = state_mod.get_current()
 		for _, item in ipairs(items) do
 			-- append-play also starts playback when the queue is idle.
 			if mpv.send_command({ "loadfile", item.url, "append-play" }) then
-				state.playlist_meta[item.url] = item.title
-				if item.channel ~= "" then state.artist_map[item.url] = item.channel end
+				state_mod.remember(item)
 				queued = queued + 1
 			else
 				failed = true

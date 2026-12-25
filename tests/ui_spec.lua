@@ -31,6 +31,9 @@ local function run()
 	require("yt-player.mpv").send_command = yt.command
 	yt.load = function(url) table.insert(loaded, url) end
 	yt.queue = function(item) table.insert(queued, item) end
+	local up_next, queue_saves = {}, 0
+	yt.play_next = function(items) table.insert(up_next, items); return #items end
+	playlists.prompt_save_queue = function() queue_saves = queue_saves + 1 end
 	search.search = function(query, count, offset, callback)
 		table.insert(requests, { query = query, count = count, offset = offset, callback = callback })
 	end
@@ -163,8 +166,60 @@ local function run()
 	api.nvim_win_set_cursor(hub.win_id, { clicked_row, 0 })
 	api.nvim_exec_autocmds("CursorMoved", { buffer = hub.buf_id })
 	check(hub.selection[3] == 51, "Moving the cursor did not update the selected data item")
+
+	-- mpv's queue entries carry no length or channel; show and save what we know.
+	local bare = "https://www.youtube.com/watch?v=barebarebar"
+	state.playlist = { { filename = bare } }
+	yt.state = require("yt-player.state")
+	yt.state.remember({ url = bare, title = "Bare entry", channel = "Known channel", duration = 754 })
+	hub.refresh()
+	local shown = table.concat(api.nvim_buf_get_lines(hub.buf_id, 0, -1, false), "\n")
+	check(shown:find("Bare entry.-Known channel.-12:34") ~= nil and shown:find("1 TRACKS · 12:34", 1, true) ~= nil,
+		"Queue does not show the track's length")
+	for _, lhs in ipairs({ "s", "a" }) do
+		key(hub.buf_id, lhs)
+		local item = saved[#saved]
+		check(item.url == bare and item.title == "Bare entry" and item.duration == 754 and item.channel == "Known channel",
+			lhs .. " saved an incomplete queue track: " .. vim.inspect(item))
+	end
+	state.playlist = tracks
+
+	-- P moves the selection right after the current track and keeps it selected.
+	state.playlist_pos = 9
+	hub.select(50)
+	key(hub.buf_id, "P")
+	check(vim.deep_equal(commands[#commands], { "playlist-move", 49, 10 }) and hub.selection[3] == 11, "P moved a later track wrongly")
+	hub.select(3)
+	key(hub.buf_id, "P")
+	check(vim.deep_equal(commands[#commands], { "playlist-move", 2, 10 }) and hub.selection[3] == 10, "P moved an earlier track wrongly")
+	local sent = #commands
+	hub.select(10)
+	key(hub.buf_id, "P")
+	hub.select(11)
+	key(hub.buf_id, "P")
+	check(#commands == sent, "P moved the current track or the one already next")
+	state.playlist_pos = -1
+	key(hub.buf_id, "P")
+	check(vim.deep_equal(commands[#commands], { "playlist-play-index", 10 }), "P did nothing while the player was idle")
+	state.playlist_pos = 0
+	key(hub.buf_id, "W")
+	check(queue_saves == 1, "W did not save the queue")
+	hub.open(4)
+	hub.select(8) -- playlist N holds the first N tracks
+	key(hub.buf_id, "P")
+	check(#up_next[1] == 8 and up_next[1][8].url == tracks[8].url, "P did not queue the whole playlist")
+	hub.playlist_col = 2
+	hub.select(7)
+	key(hub.buf_id, "P")
+	check(#up_next[2] == 1 and up_next[2][1].url == tracks[7].url, "P queued the wrong playlist track")
+	hub.playlist_col = 1
+	key(hub.buf_id, "W")
+	check(queue_saves == 1, "W saved the queue from another tab")
 	hub.open(5)
 	hub.select(100)
+	key(hub.buf_id, "P")
+	check(up_next[3][1].url == tracks[100].url, "P queued the wrong history item")
+
 	key(hub.buf_id, "<CR>")
 	check(loaded[#loaded] == tracks[100].url, "History cannot replay its final item")
 	key(hub.buf_id, "a")

@@ -287,12 +287,7 @@ function M.check_and_trigger()
 			-- queue; plain "append" would queue the tracks and stay silent.
 			if mpv.send_command({ "loadfile", track.url, "append-play" }) then
 				-- Record metadata only for tracks that actually reached mpv
-				state.playlist_meta = state.playlist_meta or {}
-				state.artist_map = state.artist_map or {}
-				state.playlist_meta[track.url] = track.title or "Unknown"
-				if track.channel and track.channel ~= "" then
-					state.artist_map[track.url] = track.channel
-				end
+				state_mod.remember(track)
 				added_count = added_count + 1
 			end
 		end

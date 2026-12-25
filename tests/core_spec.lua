@@ -38,6 +38,7 @@ local function run()
 			matches("YT playlists L", { "Late Morning", "Late Night" })
 			matches("YT playlists Late N", { "Night" })
 			matches("YT playlists Late ", { "Morning", "Night" })
+			matches("YT queue_save Late N", { "Night" })
 			local complete = require("yt-player.commands").complete
 			check(vim.deep_equal(complete("rad on", "YT rad on", 6), { "radio" }), "Ignored completion cursor")
 		end
@@ -688,6 +689,215 @@ local function run()
 		mpv.send_command = original_send
 	end
 
+	-- "Play next" keeps the given order, on both current and older mpv.
+	do
+		local function items(...)
+			return vim.tbl_map(function(id) return { url = id, title = "Title " .. id, channel = "Channel " .. id } end, { ... })
+		end
+		local function next_up(...)
+			sent = {}
+			return yt.play_next(items(...))
+		end
+		state.set_connected(true)
+		state.current.playlist = { { filename = "a" }, { filename = "b" }, { filename = "c" } }
+		state.current.playlist_pos = 0
+
+		event({ request_id = 1, error = "success", data = "ignored" })
+		mpv.request_map[90010] = "mpv-version"
+		event({ request_id = 90010, error = "success", data = "mpv v0.42.0" })
+		check(next_up("x", "y") == 2 and vim.deep_equal(sent, {
+			{ "loadfile", "y", "insert-next-play" }, { "loadfile", "x", "insert-next-play" },
+		}), "Play next lost the track order: " .. vim.inspect(sent))
+		check(state.current.playlist_meta.x == "Title x" and state.current.artist_map.y == "Channel y", "Play next lost metadata")
+
+		-- insert-next needs mpv 0.38. Simulate the queue to check the final order.
+		local function simulate()
+			local queue = { "a", "b", "c" }
+			for _, cmd in ipairs(sent) do
+				if cmd[1] == "loadfile" then
+					check(cmd[3] == "append-play", "Used an insert mode this mpv does not have")
+					table.insert(queue, cmd[2])
+				else
+					local entry = table.remove(queue, cmd[2] + 1)
+					table.insert(queue, cmd[3] + (cmd[2] < cmd[3] and 0 or 1), entry)
+				end
+			end
+			return table.concat(queue)
+		end
+		mpv.version = "mpv 0.37.0"
+		next_up("x", "y")
+		check(simulate() == "axybc", "Older mpv got the wrong order: " .. simulate())
+		state.current.playlist_pos = 2
+		next_up("x", "y")
+		check(simulate() == "abcxy", "Older mpv got the wrong order after the last track: " .. simulate())
+		for version, expected in pairs({ ["mpv 0.38.0"] = true, ["mpv v1.0"] = true, ["mpv git-abc"] = true, ["mpv 0.36.0-12-gabc"] = false }) do
+			mpv.version = version
+			check(mpv.can_insert_next() == expected, "Wrong insert-next support for " .. version)
+		end
+		mpv.version = nil
+
+		-- With nothing playing, the first track starts and the rest follow it.
+		state.current.playlist_pos = -1
+		next_up("x", "y")
+		check(vim.deep_equal(sent, { { "loadfile", "x", "append-play" }, { "loadfile", "y", "append-play" } }),
+			"Play next on an idle player started the wrong track: " .. vim.inspect(sent))
+
+		state.current.playlist_pos = 0
+		-- Both commands look a query up first, so the queue holds a real track.
+		local search = require("yt-player.search")
+		local real_search, lookup = search.search, nil
+		search.search = function(query, count, offset, callback)
+			lookup = { query = query, count = count, offset = offset, callback = callback }
+		end
+		for command, mode in pairs({ play_next = "insert-next-play", queue = "append-play" }) do
+			local found = { url = "https://www.youtube.com/watch?v=" .. mode, title = "Found " .. mode, channel = "Ch", duration = 61 }
+			sent, notes, lookup = {}, {}, nil
+			vim.cmd("YT " .. command .. " lofi beats")
+			check(lookup.query == "lofi beats" and lookup.count == 1 and lookup.offset == 0 and #sent == 0,
+				":YT " .. command .. " did not look the track up first")
+			lookup.callback({ found }, nil)
+			check(vim.deep_equal(sent, { { "loadfile", found.url, mode } }) and notes[#notes]:find(found.title, 1, true),
+				":YT " .. command .. " queued the wrong track: " .. vim.inspect(sent))
+			check(state.current.playlist_meta[found.url] == found.title and state.track_duration({ filename = found.url }) == 61,
+				":YT " .. command .. " lost the track's title or length")
+
+			sent, notes, lookup = {}, {}, nil
+			vim.cmd("YT " .. command .. " https://youtu.be/aaaaaaaaaaa")
+			check(not lookup and vim.deep_equal(sent, { { "loadfile", "https://youtu.be/aaaaaaaaaaa", mode } }),
+				":YT " .. command .. " searched for a URL")
+			-- Local files still work; something that only looks like a path is a query.
+			local file = vim.fn.stdpath("data") .. "/my song.mp3"
+			vim.fn.writefile({}, file)
+			vim.cmd("YT " .. command .. " " .. file)
+			check(not lookup and sent[2][2] == file, ":YT " .. command .. " searched for a local file")
+			vim.cmd("YT " .. command .. " /missing/file")
+			check(#sent == 2 and lookup.query == "/missing/file", ":YT " .. command .. " queued a missing file")
+
+			lookup.callback({}, "ERROR: offline\nmore detail")
+			check(#sent == 2 and notes[#notes] == "YT Control: Nothing found for '/missing/file': ERROR: offline",
+				"Failed lookup was misreported: " .. notes[#notes])
+			vim.cmd("YT " .. command)
+			check(#sent == 2 and notes[#notes]:find("Provide a URL", 1, true), ":YT " .. command .. " accepted no argument")
+		end
+		search.search = real_search
+
+		local real_send = mpv.send_command
+		mpv.send_command = function() return false end
+		check(yt.play_next(items("x")) == 0, "Play next claimed a failed command worked")
+		mpv.send_command = real_send
+	end
+
+	-- Saving the queue adds to playlists without overwriting what they hold.
+	do
+		local playlists, history = require("yt-player.playlists"), require("yt-player.history")
+		local path = vim.fn.stdpath("data") .. "/yt-player-playlists.json"
+		local function url(id) return "https://www.youtube.com/watch?v=" .. id end
+		local titled, heard, unknown, playing = url("sssssssssss"), url("ttttttttttt"), url("uuuuuuuuuuu"), url("vvvvvvvvvvv")
+		vim.fn.writefile({ '{"Late Night":{},"Mix":[],"mix":[]}' }, path)
+		history.add({ url = heard, title = "Heard", duration = 99, channel = "Past" })
+		state.current.playlist_meta = { [titled] = "Titled" }
+		state.current.artist_map = { [titled] = "Artist" }
+		state.current.playlist = {
+			{ filename = titled }, { filename = heard }, { filename = unknown }, { filename = playing, title = "Playing" }, { filename = titled },
+		}
+		state.current.playlist_pos = 3
+		event({ event = "property-change", name = "duration", data = 240 })
+
+		notes = {}
+		vim.cmd("YT queue_save late night")
+		local lists = playlists.get_all()
+		check(lists["late night"] == nil and #lists["Late Night"] == 4, "Queue was not saved to the matching playlist: " .. vim.inspect(lists))
+		local saved = lists["Late Night"]
+		check(saved[1].title == "Titled" and saved[1].channel == "Artist", "Saved queue lost metadata")
+		check(saved[2].title == "Heard" and saved[2].duration == 99 and saved[2].channel == "Past", "Saved queue ignored history")
+		-- A placeholder title would be stored for good; a URL is resolved when shown.
+		check(saved[3].title == unknown and saved[3].duration == 0, "Saved a placeholder title: " .. saved[3].title)
+		check(saved[4].title == "Playing" and saved[4].duration == 240, "Saved queue lost the current track's length")
+		check(notes[#notes]:find("Saved 4 track(s) to 'Late Night' (1 already there)", 1, true), "Wrong summary: " .. notes[#notes])
+
+		-- Saving again only adds what is new.
+		saved[1].title = "Renamed by hand"
+		utils.atomic_write_json(path, lists)
+		vim.cmd("YT queue_save Late Night")
+		check(notes[#notes]:find("already in 'Late Night'", 1, true), "Unchanged queue was reported as saved")
+		table.insert(state.current.playlist, { filename = url("wwwwwwwwwww"), title = "New" })
+		vim.cmd("YT queue_save Late Night")
+		saved = playlists.get_all()["Late Night"]
+		check(#saved == 5 and saved[5].title == "New" and saved[1].title == "Renamed by hand", "Saving again changed existing tracks")
+
+		vim.cmd("YT queue_save MIX")
+		check(notes[#notes]:find("Ambiguous", 1, true) and not playlists.get_all().MIX, "Guessed between two playlists")
+
+		-- Without a name, pick or create a playlist. The queue may change meanwhile.
+		local select, input = vim.ui.select, vim.ui.input
+		vim.ui.select = function(choices, opts, callback)
+			check(opts.prompt:find("6 tracks", 1, true) and choices[1] == "[Create New Playlist]", "Wrong save prompt")
+			state.current.playlist = {}
+			callback(choices[1])
+		end
+		vim.ui.input = function(_, callback) callback(" Fresh ") end
+		vim.cmd("YT queue_save")
+		check(vim.wait(200, function() return playlists.get_all().Fresh ~= nil end, 10), "Queue was not saved to a new playlist")
+		check(#playlists.get_all().Fresh == 5, "Saved a queue that changed while choosing")
+		vim.ui.select = function() error("Prompted for an empty queue") end
+		vim.cmd("YT queue_save")
+		check(notes[#notes]:find("queue is empty", 1, true), "Empty queue was not reported")
+		vim.ui.select, vim.ui.input = select, input
+
+		state.current.playlist = { { filename = titled } }
+		local write = utils.atomic_write_json
+		utils.atomic_write_json = function() return false end
+		check(playlists.save_queue("Broken") == false and notes[#notes]:find("Could not save", 1, true), "Failed save went unreported")
+		utils.atomic_write_json = write
+		mpv.ipc_connected = false
+		vim.cmd("YT queue_save Early")
+		check(notes[#notes]:find("Still connecting", 1, true) and not playlists.get_all().Early, "Saved before the queue was known")
+		mpv.ipc_connected = true
+		vim.fn.delete(path)
+		state.set_connected(false)
+	end
+
+	-- Every way of queueing a track keeps its length for the queue and playlists.
+	do
+		local playlists = require("yt-player.playlists")
+		local function known(url) return state.track_duration({ filename = url }) end
+		state.set_connected(true)
+		state.current.playlist, state.current.playlist_pos = { { filename = "a" } }, 0
+		yt.queue({ url = "u-queue", duration = 11 }, true)
+		yt.play_next({ { url = "u-next", duration = 12 } })
+		yt.load("u-load", { url = "u-load", duration = 13 })
+		check(known("u-queue") == 11 and known("u-next") == 12 and known("u-load") == 13, "Queueing a track lost its length")
+		check(known("u-other") == 0 and state.track_duration({ url = "u-queue", duration = 5 }) == 5, "Wrong length lookup")
+		-- A later update without a length must not erase it.
+		yt.queue({ url = "u-queue", title = "Named", duration = 0 }, true)
+		check(known("u-queue") == 11, "An unknown length replaced a known one")
+		yt.queue({ url = "u-raw", title = "https://youtu.be/xxxxxxxxxxx" }, true)
+		yt.queue({ url = "u-raw", title = "Unknown" }, true)
+		check(state.current.playlist_meta["u-raw"] == nil, "Remembered a placeholder as the title")
+
+		local ytdlp = require("yt-player.ytdlp")
+		local tracks = ytdlp.tracks
+		ytdlp.tracks = function(_, _, _, callback, on_batch)
+			on_batch({ { url = "u-import", title = "Imported", channel = "", duration = 14 } })
+			callback({}, nil)
+		end
+		require("yt-player.search").fetch_playlist("https://www.youtube.com/playlist?list=x")
+		ytdlp.tracks = tracks
+		check(known("u-import") == 14, "Playlist import lost track lengths")
+
+		-- An unplayed track is saved with its length, and it survives a restart.
+		state.current.playlist = { { filename = "u-next" }, { filename = "u-import" } }
+		check(playlists.save_queue("Lengths"), "Could not save the queue")
+		local saved = playlists.get_all().Lengths
+		check(saved[1].duration == 12 and saved[2].duration == 14, "Saved queue lost lengths: " .. vim.inspect(saved))
+		require("yt-player.session").save()
+		state.current.duration_map = {}
+		require("yt-player.session").restore()
+		check(known("u-import") == 14, "Resumed session lost track lengths")
+		playlists.remove_something("Lengths")
+		state.set_connected(false)
+	end
+
 	-- An outdated cached SponsorBlock script is replaced with one that compiles.
 	do
 		local path = vim.fn.stdpath("cache") .. "/yt_sponsorblock.lua"
@@ -779,10 +989,11 @@ local function run()
 		check(#searches == 1 and searches[1].query == clip.title .. " Movieclips", "Wrong fallback query")
 		check(state.current.radio_fetching and radio.active_handle == searches[1], "Lost active search job")
 		local other = { url = "https://youtu.be/ooooooooooo", channel = "Other" }
-		local next_clip = { url = "https://youtu.be/nnnnnnnnnnn", title = "Next clip", channel = "Movieclips" }
+		local next_clip = { url = "https://youtu.be/nnnnnnnnnnn", title = "Next clip", channel = "Movieclips", duration = 77 }
 		searches[1].callback({ clip, mix[2], other, next_clip, next_clip, mix[6] }, nil)
 		check(#sent == 2 and sent[1][2] == next_clip.url and sent[2][2] == other.url,
 			"Search ignored duplicate filtering, original channel or radio limit: " .. vim.inspect(sent))
+		check(state.track_duration({ filename = next_clip.url }) == 77, "Radio lost the track's length")
 		check(state.current.playlist_meta[next_clip.url] == next_clip.title and not state.current.radio_fetching,
 			"Search did not finish queuing metadata")
 

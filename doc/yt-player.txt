@@ -58,7 +58,10 @@ All commands live under |:YT| with tab completion.
 :YT player                           Toggle the docked sidebar panel.
 :YT mini                             Toggle the floating Mini HUD.
 :YT search [query]                   Open the Search tab, optionally searching.
-:YT queue <url>                      Append a URL to the active queue.
+:YT queue <url or query>             Append a track to the active queue.
+:YT play_next <url or query>         Play it right after the current track.
+:YT queue_save [name]                Save the queue as a playlist, adding only new
+                                     tracks if it exists. Without |name|, choose one.
 :YT queue_edit                       Open the Queue tab.
 :YT queue_playlist <url>             Import an entire YouTube playlist.
 :YT playlists [name]                 Open Playlists, selecting |name| if given.
@@ -104,7 +107,9 @@ Inside the Hub window (`:YT`):
 `h` / `l`           Seek 5s (on Playlists: switch pane).
 `/` or `i`          Focus the YouTube search input.
 `a` / `A` / `<C-a>` Contextual queue (or save active queue track).
+`P`                 Play selected track or playlist after the current track.
 `s`                 Save selected track to a local playlist.
+`W`                 Save the whole queue as a playlist (Deck and Queue tabs).
 `dd`                Remove queue item / delete playlist.
 `J` / `K`           Move selected queue track down / up.
 `S`                 Shuffle the queue.

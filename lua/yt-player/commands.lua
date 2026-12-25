@@ -43,16 +43,39 @@ local function build_subcommands()
 		return nil
 	end
 
+	--- A URL or an existing file as mpv expects it, or nil for a search query.
+	local function to_location(args)
+		if args:match("^%a[%w+.-]*://") then return args end
+		if args:match("^~?/") or args:match("^%.%.?/") then
+			local path = vim.fn.fnamemodify(vim.fs.normalize(args), ":p")
+			if (vim.uv or vim.loop).fs_stat(path) then return path end
+		end
+	end
+
+	--- Find the track for a command argument. mpv could search by itself, but
+	--- only once the entry plays: until then the queue would show no track.
+	local function find_track(args, callback)
+		args = require("yt-player.utils").sanitize_url(args)
+		if args == "" then
+			vim.notify("YT Control: Provide a URL or search query", vim.log.levels.ERROR)
+			return
+		end
+		local location = to_location(args)
+		if location then return callback({ url = location }) end
+		vim.notify("YT Control: Searching for '" .. args .. "'...", vim.log.levels.INFO)
+		require("yt-player.search").search(args, 1, 0, function(results, err)
+			if results[1] then return callback(results[1]) end
+			local reason = err and ": " .. (err:match("[^\n]+") or err) or ""
+			vim.notify("YT Control: Nothing found for '" .. args .. "'" .. reason, vim.log.levels.ERROR)
+		end)
+	end
+
 	return {
 		play = {
 			impl = function(args)
 				args = vim.trim(args or "")
 				if args ~= "" then
-					if args:match("^https?://") or args:match("^ytdl://") then
-						yt().load(args)
-					else
-						yt().load("ytdl://ytsearch:" .. args)
-					end
+					yt().load(to_location(args) or "ytdl://ytsearch:" .. args)
 				else
 					if not require("yt-player.mpv").attach_if_running() then
 						vim.notify("YT Control: mpv is not running. Play a track/URL first.", vim.log.levels.WARN)
@@ -247,25 +270,42 @@ local function build_subcommands()
 		},
 		queue = {
 			impl = function(args)
-				if not args or args == "" then
-					vim.notify("YT Control: Provide a URL to queue", vim.log.levels.ERROR)
-					return
-				end
-				local mpv = require("yt-player.mpv")
-				local utils = require("yt-player.utils")
-				args = utils.sanitize_url(args)
-				if args == "" then
-					vim.notify("YT Control: Invalid URL", vim.log.levels.ERROR)
-					return
-				end
-				if not mpv.attach_if_running() then
-					yt().load(args)
-				elseif mpv.send_command({ "loadfile", args, "append-play" }) then
-					vim.notify("YT Control: Queued", vim.log.levels.INFO)
+				find_track(args, function(track)
+					if yt().queue(track) == false then
+						vim.notify("YT Control: Could not queue '" .. (track.title or track.url) .. "'", vim.log.levels.ERROR)
+					end
+				end)
+			end,
+			desc = "Add a URL/search query to the queue",
+			nargs = 1,
+		},
+		play_next = {
+			impl = function(args)
+				find_track(args, function(track)
+					local name = track.title or track.url
+					if yt().play_next({ track }) > 0 then
+						vim.notify("YT Control: Playing next → " .. name, vim.log.levels.INFO)
+					else
+						vim.notify("YT Control: Could not queue '" .. name .. "'", vim.log.levels.ERROR)
+					end
+				end)
+			end,
+			desc = "Play a URL/search query after the current track",
+			nargs = 1,
+		},
+		queue_save = {
+			impl = function(args)
+				if not require("yt-player.mpv").ipc_connected then
+					vim.notify("YT Control: Still connecting to the player. Try again in a moment.", vim.log.levels.WARN)
+				elseif args == "" then
+					require("yt-player.playlists").prompt_save_queue()
+				else
+					require("yt-player.playlists").save_queue(args)
 				end
 			end,
-			desc = "Queue a URL to the playlist",
-			nargs = 1,
+			desc = "Save the queue as a playlist",
+			nargs = "?",
+			require_running = true,
 		},
 		queue_edit = {
 			impl = function()
@@ -386,7 +426,7 @@ function M.complete(_, cmdline, cursor)
 	if not subcmd then
 		lead = args
 		candidates = vim.tbl_keys(subcommands)
-	elseif subcmd == "playlists" then
+	elseif subcmd == "playlists" or subcmd == "queue_save" then
 		candidates = vim.tbl_keys(require("yt-player.playlists").get_all(true))
 		-- Match the entire name, but Neovim replaces only the current word.
 		prefix = lead:match("^(.*%s)") or ""

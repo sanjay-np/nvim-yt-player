@@ -21,6 +21,7 @@ M.current = {
 	playlist_count = 0,
 	playlist_meta = {},
 	artist_map = {},
+	duration_map = {},
 	radio_enabled = true,
 	radio_fetching = false,
 }
@@ -48,6 +49,36 @@ function M.is_track_title(title)
 		and not title:match("^watch%?v=")
 		-- Pre-load media-title for youtu.be links is the bare 11-char video ID.
 		and not (title:match("^[%w_-]+$") and #title == 11)
+end
+
+--- Keep what is known about a track. mpv's queue only holds URLs, plus titles
+--- for entries it has already opened.
+---@param item table { url: string, title?: string, channel?: string, duration?: number }
+function M.remember(item)
+	local state, url = M.current, item.url
+	for _, name in ipairs({ "playlist_meta", "artist_map", "duration_map" }) do
+		state[name] = state[name] or {}
+	end
+	local title = item.title
+	if type(title) == "string" and title ~= "" and title ~= "Unknown" and not title:match("^%a+://") then
+		state.playlist_meta[url] = title
+	end
+	if item.channel and item.channel ~= "" then
+		state.artist_map[url] = item.channel
+	end
+	local duration = tonumber(item.duration)
+	if duration and duration > 0 then
+		state.duration_map[url] = duration
+	end
+end
+
+--- Length of a queue, playlist, history or search item in seconds, 0 if unknown.
+---@param item table
+---@return number
+function M.track_duration(item)
+	local duration = tonumber(item.duration or item.length_sec)
+	if duration and duration > 0 then return duration end
+	return (M.current.duration_map or {})[item.filename or item.url] or 0
 end
 
 function M.update(data)

@@ -141,32 +141,22 @@ end
 
 --- Load a URL or search into mpv
 function M.load(url, item)
-	if item and M.state.is_track_title(item.title) then
+	if item then
 		-- Radio can finish its Mix request before mpv reports the media title.
-		M.state.current.playlist_meta[url] = item.title
-	end
-	if item and item.channel and item.channel ~= "" then
-		M.state.current.artist_map[url] = item.channel
+		M.state.remember({ url = url, title = item.title, channel = item.channel, duration = item.duration })
 	end
 	return M.mpv.load_url(url)
 end
 
 --- Append a track to the mpv queue (or start playback if mpv isn't running).
---- Stores the title in playlist_meta so the queue UI can display it.
----@param item table { url: string, title: string, channel: string|nil }
+---@param item table { url: string, title: string|nil, channel: string|nil, duration: number|nil }
 ---@param silent boolean|nil
 function M.queue(item, silent)
 	if not item or not item.url or item.url == "" then
 		return
 	end
 	local mpv = M.mpv
-	local state_mod = M.state
-	state_mod.current.playlist_meta = state_mod.current.playlist_meta or {}
-	state_mod.current.artist_map = state_mod.current.artist_map or {}
-	state_mod.current.playlist_meta[item.url] = item.title or "Unknown"
-	if item.channel and item.channel ~= "" then
-		state_mod.current.artist_map[item.url] = item.channel
-	end
+	M.state.remember(item)
 	if not mpv.attach_if_running() then
 		return mpv.load_url(item.url)
 	end
@@ -177,6 +167,46 @@ function M.queue(item, silent)
 		vim.notify("YT Control: Queued → " .. (item.title or item.url), vim.log.levels.INFO)
 	end
 	return true
+end
+
+--- Queue tracks to play right after the current one, keeping their order.
+--- Starts playing the first one if nothing is playing.
+---@param items table[] list of { url: string, title: string|nil, channel: string|nil, duration: number|nil }
+---@return number queued
+function M.play_next(items)
+	local mpv, state = M.mpv, M.state.current
+	local tracks = vim.tbl_filter(function(item)
+		return type(item.url) == "string" and item.url ~= ""
+	end, items)
+	local queued = 0
+	local running = mpv.attach_if_running()
+	if not running or (state.connected and (state.playlist_pos or 0) < 0) then
+		-- No current track to follow: the first one starts, the rest line up.
+		for _, item in ipairs(tracks) do
+			if M.queue(item, true) then queued = queued + 1 end
+		end
+		return queued
+	end
+
+	for _, item in ipairs(tracks) do M.state.remember(item) end
+	if mpv.can_insert_next() then
+		-- Each track goes directly after the current one, so insert the last first.
+		for index = #tracks, 1, -1 do
+			if mpv.send_command({ "loadfile", tracks[index].url, "insert-next-play" }) then queued = queued + 1 end
+		end
+		return queued
+	end
+	-- Older mpv can only append, so move each track up from the end of the queue.
+	local count, target = #(state.playlist or {}), (state.playlist_pos or 0) + 1
+	for _, item in ipairs(tracks) do
+		if mpv.send_command({ "loadfile", item.url, "append-play" }) then
+			if count > target then
+				mpv.send_command({ "playlist-move", count + queued, target + queued })
+			end
+			queued = queued + 1
+		end
+	end
+	return queued
 end
 
 -- The statusline helpers run on every redraw, possibly before setup() (e.g.

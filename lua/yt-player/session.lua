@@ -35,6 +35,7 @@ function M.save()
 		loop_playlist = state.loop_playlist or "no",
 		playlist_meta = state.playlist_meta or {},
 		artist_map = state.artist_map or {},
+		duration_map = state.duration_map or {},
 	}
 
 	utils.atomic_write_json(session_path(), data)
@@ -68,16 +69,11 @@ function M.restore()
 	vim.notify("YT Control: Resuming saved session...", vim.log.levels.INFO)
 
 	-- Restore playlist metadata so UI is immediately accurate
-	state_mod.current.playlist_meta = state_mod.current.playlist_meta or {}
-	state_mod.current.artist_map = state_mod.current.artist_map or {}
-	if type(data.playlist_meta) == "table" then
-		for k, v in pairs(data.playlist_meta) do
-			state_mod.current.playlist_meta[k] = v
-		end
-	end
-	if type(data.artist_map) == "table" then
-		for k, v in pairs(data.artist_map) do
-			state_mod.current.artist_map[k] = v
+	for _, name in ipairs({ "playlist_meta", "artist_map", "duration_map" }) do
+		local known = state_mod.current[name] or {}
+		state_mod.current[name] = known
+		for url, value in pairs(type(data[name]) == "table" and data[name] or {}) do
+			known[url] = value
 		end
 	end
 
