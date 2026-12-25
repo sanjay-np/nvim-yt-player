@@ -42,6 +42,8 @@ local track_seq = 0
 local load_errors = {}
 -- URL given to mpv on its command line, until IPC shows what became of it.
 local startup_url
+-- Receives mpv's output while send_last() waits for a reply.
+local on_last_data
 -- An offline queue fails track after track; stop notifying after a few in a row.
 local MAX_REPORTED_FAILURES = 3
 local failures = 0
@@ -143,6 +145,10 @@ end
 local function attach_to_running()
 	M.is_external_client = true
 	register_client()
+	-- mpv's queue only holds URLs; the session has the titles that go with them.
+	pcall(function()
+		require("yt-player.session").recall()
+	end)
 	M._connect_ipc_with_retry(0)
 end
 
@@ -319,6 +325,10 @@ function M.start(url)
 	if type(client) == "string" and client ~= "" then
 		table.insert(cmd, "--ytdl-raw-options-append=extractor-args=youtube:player_client=" .. client)
 	end
+	local browser = require("yt-player.ytdlp").cookies_browser()
+	if browser then
+		table.insert(cmd, "--ytdl-raw-options-append=cookies-from-browser=" .. browser)
+	end
 
 	register_client()
 	if M.config.sponsorblock then
@@ -460,6 +470,9 @@ function M._connect_ipc_with_retry(attempt)
 				state_mod.set_connected(true)
 				vim.notify("YT Control: Connected to mpv", vim.log.levels.INFO)
 
+				-- Undo what leave_playing() set, before the queue can end
+				M.send_command({ "set_property", "idle", "yes" })
+
 				-- Report why a track fails (see load_errors)
 				M.send_command({ "request_log_messages", "error" })
 
@@ -480,6 +493,7 @@ function M._connect_ipc_with_retry(attempt)
 				M.send_command({ "observe_property", 13, "metadata" })
 				M.send_command({ "observe_property", 15, SHARED_PREFIX .. "radio" })
 				M.send_command({ "observe_property", 16, SHARED_PREFIX .. "sleep" })
+				M.send_command({ "observe_property", 17, "chapter-list" })
 
 				-- Fetch initial properties directly to populate the UI state immediately
 				local function fetch_prop(prop_name)
@@ -506,7 +520,11 @@ function M._connect_ipc_with_retry(attempt)
 			end)
 
 			M.ipc_pipe:read_start(function(read_err, data)
-				if generation ~= ipc_generation or M.shutting_down then
+				if generation ~= ipc_generation then
+					return
+				end
+				if M.shutting_down then
+					if on_last_data then on_last_data(data) end
 					return
 				end
 				if read_err or not data then
@@ -595,6 +613,7 @@ local prop_map = {
 	["loop-file"] = { key = "loop_file", default = false },
 	["loop-playlist"] = { key = "loop_playlist", default = false },
 	["metadata"] = { key = "metadata", default = {} },
+	["chapter-list"] = { key = "chapters", default = {} },
 }
 
 --- Current queue entry URL, falling back to the URL we asked mpv to load.
@@ -675,6 +694,9 @@ local function report_failure(url, file_error)
 	local msg = string.format("YT Control: Could not play '%s': %s", title, failure_reason(file_error))
 	if failures == MAX_REPORTED_FAILURES then
 		msg = msg .. "\nMore tracks are failing; further errors are hidden until one plays."
+	end
+	if msg:find("[Ss]ign in") and not require("yt-player.ytdlp").cookies_browser() then
+		msg = msg .. "\nYouTube wants a login for this. See :help yt-player-cookies"
 	end
 	vim.notify(msg, vim.log.levels.ERROR)
 end
@@ -1064,34 +1086,86 @@ function M._cleanup_ipc()
 	pending_commands = {}
 end
 
+--- Send one last command while shutting down, and wait until mpv has run it.
+--- mpv discards what it has not read yet when a client disconnects, so a command
+--- followed directly by an exit can get lost.
+---@param command_list table
+---@return boolean ok
+local function send_last(command_list)
+	local pipe = M.ipc_pipe
+	if not M.ipc_connected or not pipe or pipe:is_closing() then return false end
+
+	request_id_counter = request_id_counter + 1
+	local request_id, received, result = request_id_counter, "", nil
+	on_last_data = function(data)
+		if not data then
+			result = result or false -- mpv went away
+			return
+		end
+		received = received .. data
+		for line in received:gmatch("([^\n]*)\n") do
+			local ok, msg = pcall(vim.json.decode, line)
+			if ok and type(msg) == "table" and msg.request_id == request_id then
+				result = msg.error == "success"
+			end
+		end
+		received = received:match("[^\n]*$")
+	end
+	local json = vim.json.encode({ command = command_list, request_id = request_id })
+	if pcall(pipe.write, pipe, json .. "\n") then
+		vim.wait(500, function() return result ~= nil end, 5, true)
+	end
+	on_last_data = nil
+	return result == true
+end
+
+--- Let the player outlive the last Neovim, if configured and if it is playing.
+--- A paused or idle one would only be left behind unnoticed.
+---@return boolean left
+local function leave_playing()
+	if not M.config.keep_playing then return false end
+	-- Closed before the connection was up: leave the player as it was found.
+	if not M.ipc_connected then return M.is_external_client end
+	if idle or last_pause then return false end
+
+	local sleep = require("yt-player.sleep")
+	if sleep.remaining() then
+		-- Without its timer the music could go on all night, so rather quit then.
+		local script = sleep.handover_script()
+		return script ~= nil and send_last({ "load-script", script })
+	end
+	-- Exit at the end of the queue instead of waiting for commands.
+	return send_last({ "set_property", "idle", "no" })
+end
+
 function M.shutdown()
 	M.shutting_down = true
 
 	local remaining = unregister_client()
 	if not M.is_running() and not M.ipc_pipe then return end
-	if #remaining == 0 then
-		-- Try sending quit directly to the pipe (bypassing send_command which blocks on shutting_down)
-		if M.ipc_connected and M.ipc_pipe and not M.ipc_pipe:is_closing() then
-			pcall(function()
-				M.ipc_pipe:write('{"command":["quit"]}\n')
-			end)
-		end
+	if #remaining > 0 or leave_playing() then
 		M._cleanup_ipc()
+		return
+	end
 
-		if M.mpv_job_id ~= nil then
-			local id = M.mpv_job_id
-			M.mpv_job_id = nil
-			pcall(function()
-				vim.fn.jobstop(id)
-			end)
-		end
+	local reachable = M.ipc_connected
+	send_last({ "quit" })
+	M._cleanup_ipc()
 
-		-- Clean up socket file
+	if M.mpv_job_id ~= nil then
+		local id = M.mpv_job_id
+		M.mpv_job_id, reachable = nil, true
+		pcall(function()
+			vim.fn.jobstop(id)
+		end)
+	end
+
+	-- Clean up the socket file, unless the player could not be told to quit:
+	-- without its socket nothing could control it any more.
+	if reachable then
 		pcall(function()
 			os.remove(M.ipc_socket_path)
 		end)
-	else
-		M._cleanup_ipc()
 	end
 end
 

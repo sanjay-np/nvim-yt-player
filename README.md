@@ -32,6 +32,7 @@ The player opens as a framed terminal music station: an animated record deck, a 
 - ⏩ **Optional SponsorBlock**: Set `sponsorblock = true` to skip sponsor segments, intros, outros, self-promos, and non-music sections so your focus remains uninterrupted (uses `curl`).
 - 📻 **Endless Autoplay Radio**: When the last track starts, Radio queues recommendations from YouTube Mix. If the Mix has no new videos, Radio searches by title and, when available, channel name. It prioritizes results from the same channel and skips videos already in the queue or play history.
 - 👥 **Multi-Instance Sync**: Open Neovim across multiple tmux panes or terminals. They all share one background `mpv`: an instance that finds a player already running attaches to it instead of starting a second one. Radio on/off and the sleep timer apply to all of them (needs mpv 0.36+).
+- 🎧 **Keep Playing After Exit** *(optional)*: Set `keep_playing = true` and the music goes on when you close your last Neovim. The next one you open takes over again. See [Keep playing after exit](#keep-playing-after-exit).
 - 🎛️ **Playback dependencies**: The Lua plugin uses `mpv` and `yt-dlp` for playback. Optional features use `curl` and FFmpeg.
 
 ---
@@ -55,10 +56,14 @@ The player opens as a framed terminal music station: an animated record deck, a 
   - Persistent timeline with relative timestamps (`5m ago`, `2h ago`), instant replay, and one-key queueing. Clear history anytime with `:YT history clear` (or `:YT history_clear`).
 - **🎵 Rapid Playlist Ingestion (`:YT queue_playlist`)**:
   - Ingest and parse entire YouTube playlists (100+ tracks) asynchronously in the background. Playback starts right away if nothing is playing. To keep an imported playlist, save the queue with `W` or `:YT queue_save`.
+- **📖 Chapters**:
+  - Long mixes, albums, and podcasts show the current chapter and mark each one on the timeline. Jump with `[` and `]`, or press `c` for the list.
+- **🔎 Filter Long Lists (`f`)**:
+  - Narrow down the queue, playlists, or history by title and artist while you type.
 - **💾 Session Resume (`:YT resume`)**:
   - The queue, current track, position, volume, speed, and repeat mode are saved when Neovim exits and restored with `:YT resume`.
 - **😴 Sleep Timer (`:YT sleep 30m`)**:
-  - Pause (or stop) playback after a delay (`30`, `30m`, `1h`, `1h30m`, `90s`, or `cancel`). The countdown appears in the Hub transport bar. Set `sleep.action = "stop"` to stop instead of pause. The timer still fires if you close the Neovim that set it while another keeps the music playing.
+  - Pause (or stop) playback after a delay (`30`, `30m`, `1h`, `1h30m`, `90s`, or `cancel`). The countdown appears in the Hub transport bar. Set `sleep.action = "stop"` to stop instead of pause. The timer still fires if you close the Neovim that set it, as long as the music goes on.
 - **✨ Adaptive Themes & Icons**:
   - Fully transparent background support with auto-adaptive palette matching your colorscheme. Supports both Unicode icons and Nerd Font icons (auto-detected via `vim.g.have_nerd_font` or configured explicitly).
 - **📊 Statusline & Lualine Integration**:
@@ -202,6 +207,7 @@ When inside the unified Hub window, navigate and control playback with the follo
 | `Tab` / `Shift-Tab` | Cycle tabs forward / backward (or switch between playlist list and track list on Playlists tab) |
 | `j` / `k` or `↓` / `↑` | Move selection down / up |
 | `gg` / `G` | Jump to first / last item |
+| `f` | Filter the queue, playlists, playlist tracks, or history while you type. `Enter` returns to the list, `Esc` clears the filter |
 | `Ctrl-d` / `Ctrl-u` | Scroll half-page down / up |
 | `Enter` (`<CR>`) | Contextual play: play selected track, execute search, or play entire playlist |
 | `Space` / `p` | Toggle play / pause |
@@ -210,6 +216,8 @@ When inside the unified Hub window, navigate and control playback with the follo
 | `m` | Toggle mute |
 | `>` / `<` | Speed up / down (±0.25x) |
 | `h` / `l` | Seek ±5s (relative) / switch playlist pane |
+| `[` / `]` | Previous / next chapter (of tracks that have chapters) |
+| `c` | Choose a chapter from a list |
 | `/` or `i` | Focus YouTube search input (switches to Search tab) |
 | `a` / `A` / `<C-a>` | Contextual queue: queue search result, playlist track, or history item; save active queue track |
 | `P` | Play the selection right after the current track (search result, history item, playlist track, whole playlist, or queue track) |
@@ -224,7 +232,7 @@ When inside the unified Hub window, navigate and control playback with the follo
 | `R` | Cycle repeat mode (**Track** 🔂 → **Queue** 🔁 → **Off**) |
 | `v` | Cycle visualizer style (`wave` → `bars` → `dots` → `none`) |
 | `?` | Toggle shortcuts cheatsheet overlay |
-| `q` / `<Esc>` | Close Hub |
+| `q` / `<Esc>` | Close Hub (`<Esc>` first clears a filter) |
 
 #### Search Input Prompt (Tab 2)
 When typing inside the embedded search bar:
@@ -249,6 +257,8 @@ When either the docked side-panel (`:YT player`) or floating window (`:YT mini`)
 | `>` / `<` | **Speed** ±0.25x |
 | `l` / `h` | **Seek** ±5s (relative) |
 | `L` / `H` | **Seek** ±30s (relative) |
+| `[` / `]` | Previous / next **chapter** |
+| `c` | Choose a **chapter** from a list |
 | `0` to `9` | **Seek** to percentage (`0%` to `90%` of track) |
 | `G` | **Seek** to 100% (ends current track) |
 | `r` | **Toggle** autoplay radio mode |
@@ -271,6 +281,7 @@ All commands are available under the master `:YT` command with tab completion:
 | `:YT next` / `:YT prev` | Skip to next / previous track in queue |
 | `:YT seek <seconds or MM:SS>` | Seek to absolute position (e.g. `:YT seek 90` or `:YT seek 1:30`) |
 | `:YT seek_rel <±seconds>` | Seek relative position (e.g. `:YT seek_rel -10` or `:YT seek_rel 30`) |
+| `:YT chapter [next\|prev\|number]` | Go to another chapter of the current track. Without an argument, choose from a list |
 | `:YT volume <0-100>` | Set playback volume |
 | `:YT vol_up` / `:YT vol_down` | Increase / decrease volume by 5% |
 | `:YT mute` | Toggle mute state |
@@ -362,7 +373,12 @@ require("yt-player").setup({
   youtube = {
     -- Leave empty to let yt-dlp choose the playback clients.
     player_client = "",
+    -- Browser whose YouTube login to use, e.g. "firefox" or "chrome:Profile 1".
+    -- Empty: stay signed out. Read "YouTube login" below before using it.
+    cookies_from_browser = "",
   },
+
+  keep_playing = false, -- true: the music goes on after you close the last Neovim
 
   sponsorblock = false, -- true: skip sponsor, intro, outro, self-promo, and non-music segments (needs curl)
 
@@ -372,6 +388,33 @@ require("yt-player").setup({
   },
 })
 ```
+
+### Keep playing after exit
+
+By default, `mpv` quits when you close the last Neovim. With `keep_playing = true` it plays on:
+
+- The next Neovim you open connects to it and shows the same queue. If you lazy-load the plugin, it connects on your first `:YT` command.
+- `mpv` exits by itself at the end of the queue. Radio needs an open Neovim to add tracks, so it can't extend the queue until you open one.
+- A running sleep timer still fires.
+- Tracks that start while no Neovim is open aren't added to the history.
+- To end the music with Neovim, pause or stop it before you close the last one. `:YT resume` still brings a paused queue back.
+
+### YouTube login
+
+Some tracks only play when you're signed in: age-restricted videos, private playlists, or any video when YouTube asks to "confirm you're not a bot". `yt-dlp` can use the login from your browser:
+
+```lua
+require("yt-player").setup({
+  youtube = { cookies_from_browser = "firefox" },
+})
+```
+
+The value is passed to yt-dlp's `--cookies-from-browser`, so `"chrome:Profile 1"` selects a browser profile. Supported browsers include Firefox, Chrome, Chromium, Brave, Edge, Opera, Vivaldi, and Safari. Your system may ask you to allow access to the browser's data.
+
+> [!WARNING]
+> YouTube can ban accounts that are used with yt-dlp, temporarily or permanently. [yt-dlp recommends](https://github.com/yt-dlp/yt-dlp/wiki/Extractors) using an account only when necessary, or a throwaway one.
+
+For that reason the login is only used to play tracks and to import playlists. Search and radio stay signed out. The setting takes effect when the plugin starts a new `mpv` process.
 
 ### Cover artwork
 
@@ -392,6 +435,7 @@ Customize `statusline.format` with these placeholders:
 - `{position}` — Current playback position (e.g. `2:45`)
 - `{duration}` — Total track duration (e.g. `4:10`)
 - `{progress}` — Graphical progress bar (e.g. `▓▓▓░░░░░░░`)
+- `{chapter}` — Current chapter's title, empty if the track has no chapters
 - `{volume}` — Volume percentage (`0`–`100`)
 - `{speed}` — Speed multiplier, shown only when not `1x` (e.g. `1.25x`)
 - `{radio}` — Autoplay radio status icon (`📻` when enabled)
@@ -459,7 +503,7 @@ Neovim (Lua) ── UNIX Domain Socket ──➔ mpv ──➔ yt-dlp ──➔ 
 ```
 
 1. **Client / Daemon Architecture**: Neovim spawns a detached, headless background `mpv` process with IPC enabled over a local UNIX domain socket.
-2. **Multi-Instance Registry**: All Neovim instances share one `mpv` through a socket at `stdpath("cache")/nvim-yt-player/ipc.sock`. An instance that finds a player listening there attaches to it rather than spawning another. A client registry tracks the open instances: playback continues while any of them is running, and `mpv` is shut down when the last one exits.
+2. **Multi-Instance Registry**: All Neovim instances share one `mpv` through a socket at `stdpath("cache")/nvim-yt-player/ipc.sock`. An instance that finds a player listening there attaches to it rather than spawning another. A client registry tracks the open instances: playback continues while any of them is running, and `mpv` is shut down when the last one exits (unless `keep_playing` is on).
 3. **Zero UI Blocking**: All network operations, JSON parsing, and metadata fetching (`yt-dlp`) execute asynchronously using `vim.uv` (libuv) child processes and pipes.
 
 ---
@@ -478,6 +522,9 @@ Neovim (Lua) ── UNIX Domain Socket ──➔ mpv ──➔ yt-dlp ──➔ 
     youtube = { player_client = "android,tv_simply" },
   })
   ```
+
+- **"Sign in to confirm …"?**  
+  YouTube wants a login for this track. See [YouTube login](#youtube-login).
 
 - **No audio playing?**  
   Verify that both `mpv` and `yt-dlp` can stream directly in your terminal:
@@ -508,10 +555,10 @@ Neovim (Lua) ── UNIX Domain Socket ──➔ mpv ──➔ yt-dlp ──➔ 
 A: No. It streams only the audio tracks in real-time, saving disk space and bandwidth.
 
 **Q: Can multiple Neovim instances share playback?**  
-A: Yes. Whichever instance starts playback runs a single background `mpv`, and the others share it. An instance opened after playback began attaches at startup. One that was already open attaches the first time you use `:YT` (or the Hub) in it. Attached instances show the same statusline and can control the player. Closing one instance doesn't stop the music while others are still open.
+A: Yes. Whichever instance starts playback runs a single background `mpv`, and the others share it. An instance opened after playback began attaches at startup. One that was already open attaches the first time you use `:YT` (or the Hub) in it. Attached instances show the same statusline and can control the player. Closing one instance doesn't stop the music while others are still open. Set `keep_playing = true` to keep it on even after the last one.
 
 **Q: Does it work with private playlists?**  
-A: Local playlists created inside Neovim (`:YT playlists`) are stored locally as JSON in your Neovim data path (`stdpath('data')`).
+A: Yes, private YouTube playlists can be imported with `:YT queue_playlist <url>` once you set up a [YouTube login](#youtube-login). Playlists created inside Neovim (`:YT playlists`) are stored locally as JSON in your Neovim data path (`stdpath('data')`).
 
 ---
 

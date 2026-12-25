@@ -52,7 +52,12 @@ M.config = {
 	youtube = {
 		-- Leave empty to let yt-dlp choose the playback clients.
 		player_client = "",
+		-- Browser whose YouTube login to use for playback and playlist imports,
+		-- e.g. "firefox" or "chrome:Profile 1". Leave empty to stay signed out.
+		cookies_from_browser = "",
 	},
+
+	keep_playing = false, -- Set to true to keep the music on after the last Neovim closes
 
 	sponsorblock = false, -- Set to true to enable auto-skipping
 
@@ -106,13 +111,14 @@ function M.setup(opts)
 		group = vim.api.nvim_create_augroup("YTControlCleanup", { clear = true }),
 		callback = function()
 			pcall(function()
-				require("yt-player.sleep").stop()
-			end)
-			pcall(function()
 				require("yt-player.session").save()
 			end)
+			-- May hand a running sleep timer over to mpv, so stop that afterwards.
 			pcall(function()
 				M.mpv.shutdown()
+			end)
+			pcall(function()
+				require("yt-player.sleep").stop()
 			end)
 		end,
 	})

@@ -8,8 +8,9 @@ local theme = require("yt-player.ui.theme")
 ---@param duration number|nil Total duration in seconds
 ---@param width number Width in columns
 ---@param style string|nil "slider" | "blocks" | "smooth"
+---@param chapters table[]|nil Chapters to mark on a slider, list of { time: number }
 ---@return string bar, number filled_ratio
-function M.bar(position, duration, width, style)
+function M.bar(position, duration, width, style, chapters)
 	width = math.max(1, math.floor(width or 20))
 	style = style or "slider"
 
@@ -44,13 +45,27 @@ function M.bar(position, duration, width, style)
 		return result, ratio
 	else -- "slider"
 		local filled = math.floor(ratio * width)
-		if filled <= 0 then
-			return "○" .. string.rep("─", width - 1), ratio
-		elseif filled >= width then
-			return string.rep("━", width - 1) .. "●", ratio
-		else
-			return string.rep("━", filled) .. "●" .. string.rep("─", width - filled - 1), ratio
+		local knob = math.min(filled, width - 1) + 1
+		local marks = {}
+		-- Leave them out where they would only blur into a line.
+		if chapters and #chapters * 3 <= width then
+			for _, chapter in ipairs(chapters) do
+				if chapter.time > 0 and chapter.time < duration then
+					marks[math.floor(chapter.time / duration * width) + 1] = true
+				end
+			end
 		end
+		local cells = {}
+		for cell = 1, width do
+			if cell == knob then
+				cells[cell] = filled <= 0 and "○" or "●"
+			elseif cell < knob then
+				cells[cell] = marks[cell] and "╋" or "━"
+			else
+				cells[cell] = marks[cell] and "┼" or "─"
+			end
+		end
+		return table.concat(cells), ratio
 	end
 end
 

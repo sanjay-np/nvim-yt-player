@@ -8,6 +8,7 @@ local theme = require("yt-player.ui.theme")
 local window = require("yt-player.ui.window")
 local views = require("yt-player.ui.views")
 local artwork = require("yt-player.ui.artwork")
+local filter = require("yt-player.ui.filter")
 local visualizer = require("yt-player.ui.components.visualizer")
 
 M.win_id = nil
@@ -36,6 +37,12 @@ M.playlist_names = {}
 M.selected_pl_idx = 1
 M.selected_pl_track_idx = 1
 M.playlist_col = 1 -- 1: left (playlists list), 2: right (tracks in playlist)
+
+-- Filter text per list, see list_key(). A filtered list only hides rows: rows and
+-- selections keep an item's real index, so every action works on the right item.
+M.filters = {}
+M.filter_prompt = nil
+local is_closing = false
 
 local TABS = {
 	{ id = 1, name = "Deck", icon_key = "music" },
@@ -287,38 +294,88 @@ function M.close_search_prompt()
 	M.search_prompt_win = nil
 end
 
---- Get the selected item independently of the current viewport.
+--- The list the cursor is in: its tab, or the active pane on the Playlists tab.
+---@return number|string  1, 2, 3, 5, "names" or "tracks"
+function M.list_key()
+	if M.active_tab ~= 4 then return M.active_tab end
+	return M.playlist_col == 2 and "tracks" or "names"
+end
+
+--- Real indices of the items a filter leaves, nil when the list isn't filtered.
+function M.visible(key, items)
+	local query = M.filters[key]
+	return query and filter.match(items, query)
+end
+
+--- Name of the selected playlist, nil if the filter hides them all.
+function M.selected_playlist()
+	local visible = M.visible("names", M.playlist_names)
+	if visible and not vim.tbl_contains(visible, M.selected_pl_idx) then return nil end
+	return M.playlist_names[M.selected_pl_idx]
+end
+
+--- Select a playlist; what was selected or filtered in the last one is void.
+function M.set_playlist(index)
+	if index == M.selected_pl_idx then return end
+	M.selected_pl_idx, M.selected_pl_track_idx = index, 1
+	M.filters.tracks = nil
+end
+
+local function list_items(key)
+	if key == 1 or key == 3 then return state_mod.get_current().playlist or {} end
+	if key == 2 then return M.search_results end
+	if key == 5 then return require("yt-player.history").get() end
+	if key == "names" then return M.playlist_names end
+	local name = M.selected_playlist()
+	return name and require("yt-player.playlists").get_all()[name] or {}
+end
+
+local function set_index(key, index)
+	if key == 2 then M.search_selected_idx = index
+	elseif key == "names" then M.set_playlist(index)
+	elseif key == "tracks" then M.selected_pl_track_idx = index
+	else M.selection[key] = index end
+end
+
+--- Get the selected item independently of the current viewport. There is none
+--- while the filter hides it, so no action can hit a track nobody sees.
 local function get_selected_index()
-	local state = state_mod.get_current()
-	if M.active_tab == 1 or M.active_tab == 3 then
-		local index = M.selection[M.active_tab]
-		return index, (state.playlist or {})[index]
-	elseif M.active_tab == 2 then
-		return M.search_selected_idx, M.search_results[M.search_selected_idx]
-	elseif M.active_tab == 4 then
-		local name = M.playlist_names[M.selected_pl_idx]
-		if M.playlist_col == 2 then
-			local tracks = name and require("yt-player.playlists").get_all()[name] or {}
-			return M.selected_pl_track_idx, (tracks or {})[M.selected_pl_track_idx], name
-		end
-		return M.selected_pl_idx, name
-	elseif M.active_tab == 5 then
-		local index = M.selection[5]
-		return index, require("yt-player.history").get()[index]
-	end
+	local key = M.list_key()
+	local index = M.selection[key]
+	if key == 2 then index = M.search_selected_idx
+	elseif key == "names" then index = M.selected_pl_idx
+	elseif key == "tracks" then index = M.selected_pl_track_idx end
+	local items = list_items(key)
+	local visible = M.visible(key, items)
+	local item = (not visible or vim.tbl_contains(visible, index)) and items[index] or nil
+	return index, item, key == "tracks" and M.selected_playlist() or nil
 end
 
 local function item_count()
-	if M.active_tab == 1 or M.active_tab == 3 then
-		return #(state_mod.get_current().playlist or {})
-	elseif M.active_tab == 2 then
-		return #M.search_results
-	elseif M.active_tab == 4 then
-		if M.playlist_col == 1 then return #M.playlist_names end
-		local name = M.playlist_names[M.selected_pl_idx]
-		return #(name and require("yt-player.playlists").get_all()[name] or {})
+	return #list_items(M.list_key())
+end
+
+--- Keep an index inside its list and, if filtered, on an item that is visible.
+function M.snap(index, items, visible)
+	for _, candidate in ipairs(visible or {}) do
+		if candidate >= index then return candidate end
 	end
-	return #require("yt-player.history").get()
+	if visible and #visible > 0 then return visible[#visible] end
+	return math.max(1, math.min(index, math.max(1, #items)))
+end
+
+--- Move the selection over the items that are visible.
+local function step(delta)
+	local index = get_selected_index() or 1
+	local key = M.list_key()
+	local visible = M.visible(key, list_items(key))
+	if visible then
+		local position = vim.fn.index(visible, index) + 1 + delta
+		index = visible[math.max(1, math.min(position, #visible))] or index
+	else
+		index = index + delta
+	end
+	M.select(index)
 end
 
 function M.focus_selection()
@@ -335,14 +392,42 @@ function M.focus_selection()
 end
 
 function M.select(index)
-	index = math.max(1, math.min(index, math.max(1, item_count())))
-	if M.active_tab == 2 then M.search_selected_idx = index
-	elseif M.active_tab == 4 then
-		if M.playlist_col == 1 then
-			if M.selected_pl_idx ~= index then M.selected_pl_track_idx = 1 end
-			M.selected_pl_idx = index
-		else M.selected_pl_track_idx = index end
-	else M.selection[M.active_tab] = index end
+	set_index(M.list_key(), math.max(1, math.min(index, math.max(1, item_count()))))
+	M.refresh()
+end
+
+local function close_filter_prompt()
+	if M.filter_prompt then M.filter_prompt.close(true, false) end
+end
+
+--- Narrow down the current list while typing.
+function M.edit_filter()
+	local key = M.list_key()
+	-- Search results come from YouTube; `/` refines those.
+	if key == 2 or M.filter_prompt or #list_items(key) == 0 then return end
+	M.filters[key] = M.filters[key] or ""
+	M.refresh()
+	if not M.filter_slot then
+		M.filters[key] = nil
+		return
+	end
+	M.filter_prompt = filter.open(M.win_id, M.filter_slot, M.filters[key], function(text)
+		if M.filters[key] == text then return end
+		M.filters[key] = text
+		-- Keep the selected item while it matches, otherwise take the first match.
+		local visible = M.visible(key, list_items(key))
+		if visible and #visible > 0 and not vim.tbl_contains(visible, (get_selected_index())) then
+			set_index(key, visible[1])
+		end
+		M.refresh()
+	end, function(keep, refocus)
+		M.filter_prompt = nil
+		if not keep or vim.trim(M.filters[key] or "") == "" then M.filters[key] = nil end
+		if is_closing or not M.win_id or not vim.api.nvim_win_is_valid(M.win_id) then return end
+		if refocus then vim.api.nvim_set_current_win(M.win_id) end
+		M.refresh()
+	end)
+	M.filter_prompt.key = key
 	M.refresh()
 end
 
@@ -356,9 +441,9 @@ end
 local hints = {
 	" [Space] Pause  [/] Search  [Enter] Play  [?] Help  [q] Close ",
 	" [Enter] Play  [P] Next  [a] Queue  [s] Save  [L] More  [?] Help ",
-	" [Enter] Play  [P] Next  [dd] Remove  [W] Save all  [?] Help ",
-	" [Tab] Pane  [Enter] Play  [P] Next  [a] Queue  [?] Help ",
-	" [Enter] Replay  [P] Next  [a] Queue  [s] Save  [?] Help ",
+	" [Enter] Play  [P] Next  [dd] Remove  [f] Filter  [?] Help ",
+	" [Tab] Pane  [Enter] Play  [P] Next  [f] Filter  [?] Help ",
+	" [Enter] Replay  [P] Next  [a] Queue  [f] Filter  [?] Help ",
 }
 
 local date_request
@@ -390,11 +475,14 @@ end
 --- Render one bounded viewport, keeping tabs and search input visible.
 function M.refresh()
 	if not M.win_id or not vim.api.nvim_win_is_valid(M.win_id) then return end
+	local key = M.list_key()
+	if M.filter_prompt and M.filter_prompt.key ~= key then close_filter_prompt() end
 	local index = get_selected_index() or 1
-	local count = item_count()
-	index = math.max(1, math.min(index, math.max(1, count)))
-	if M.active_tab == 2 then M.search_selected_idx = index
-	elseif M.active_tab ~= 4 then M.selection[M.active_tab] = index end
+	if M.active_tab ~= 4 then -- the view does this for both playlist panes
+		local items = list_items(key)
+		index = M.snap(index, items, M.visible(key, items))
+		set_index(key, index)
+	end
 	local width = vim.api.nvim_win_get_width(M.win_id)
 	local height = vim.api.nvim_win_get_height(M.win_id)
 	local cover_id, preview
@@ -414,12 +502,17 @@ function M.refresh()
 	M.item_rows, M.row_indices = rows, indices
 	window.render(M.buf_id, lines, highlights)
 	local footer = width >= 64 and hints[M.active_tab] or " [/] Search  [?] Help  [q] Close "
+	if M.filter_prompt then footer = " [Enter] Done  [Esc] Clear filter "
+	elseif M.filters[key] then footer = " [f] Edit filter  [Esc] Clear filter  [?] Help " end
 	window.set_footer(M.win_id, footer)
 	M.focus_selection()
 	vim.api.nvim_win_call(M.win_id, function()
 		vim.fn.winrestview({ topline = 1, leftcol = 0 })
 	end)
 	artwork.hub:update(cover_id, art_slot, M.win_id, M.buf_id, preview)
+	if M.filter_prompt then
+		if M.filter_slot then M.filter_prompt.place(M.filter_slot) else close_filter_prompt() end
+	end
 	if M.active_tab == 2 then M.ensure_search_prompt(false) else M.close_search_prompt() end
 end
 
@@ -432,12 +525,14 @@ function M.show_help()
 		"  j/k / arrows            Select a track or playlist",
 		"  Ctrl-d/u / PageDown/Up  Move a page",
 		"  gg / G                  First / last item",
+		"  f                       Filter this list (Esc clears)",
 		"  / / i                   Focus YouTube search",
 		"",
 		"  PLAYBACK",
 		"  Space / p               Toggle play / pause",
 		"  n / b                   Next / previous track",
 		"  h/l                     Seek 5s (playlist pane: switch pane)",
+		"  [ / ] / c               Previous / next / all chapters",
 		"  +/- / m                 Adjust volume / mute",
 		"  < / >                   Adjust playback speed",
 		"  r / R / v               Radio / cycle repeat / visualizer",
@@ -483,6 +578,7 @@ local function save_playlists(lists, name)
 	table.sort(names)
 	M.selected_pl_idx = math.max(1, vim.fn.index(names, name) + 1)
 	M.selected_pl_track_idx = 1
+	M.filters.names, M.filters.tracks = nil, nil -- show the new name
 	M.refresh()
 	return true
 end
@@ -491,21 +587,28 @@ local function setup_hub_keymaps()
 	local o = { buffer = M.buf_id, silent = true, noremap = true }
 
 	vim.keymap.set("n", "q", M.close, o)
-	vim.keymap.set("n", "<Esc>", M.close, o)
+	vim.keymap.set("n", "<Esc>", function()
+		local key = M.list_key()
+		if not M.filters[key] then return M.close() end
+		M.filters[key] = nil
+		M.refresh()
+	end, o)
+	vim.keymap.set("n", "f", M.edit_filter, o)
+	require("yt-player.chapters").set_keymaps(o, M.refresh)
 
 	-- Navigation moves through data, never through headings or empty rows.
 	for i = 1, 5 do
 		vim.keymap.set("n", tostring(i), function() M.switch_tab(i) end, o)
 	end
 	local function move(delta)
-		return function() M.select((get_selected_index() or 1) + delta) end
+		return function() step(delta) end
 	end
 	for _, key in ipairs({ "j", "<Down>" }) do vim.keymap.set("n", key, move(1), o) end
 	for _, key in ipairs({ "k", "<Up>" }) do vim.keymap.set("n", key, move(-1), o) end
 	for _, pair in ipairs({ { "<C-d>", 1 }, { "<PageDown>", 1 }, { "<C-u>", -1 }, { "<PageUp>", -1 } }) do
 		vim.keymap.set("n", pair[1], function()
 			local page = math.max(1, math.floor(vim.api.nvim_win_get_height(M.win_id) / 2))
-			M.select((get_selected_index() or 1) + pair[2] * page)
+			step(pair[2] * page)
 		end, o)
 	end
 	vim.keymap.set("n", "gg", function() M.select(1) end, o)
@@ -752,6 +855,11 @@ local function setup_hub_keymaps()
 	for _, pair in ipairs({ { "J", 1 }, { "K", -1 } }) do
 		vim.keymap.set("n", pair[1], function()
 			if M.active_tab ~= 1 and M.active_tab ~= 3 then return end
+			if M.filters[M.active_tab] then
+				-- The neighbours a track would trade places with are hidden.
+				vim.notify("YT Player: Clear the filter to move tracks", vim.log.levels.INFO)
+				return
+			end
 			local index, item = get_selected_index()
 			local target = index + pair[2]
 			if item and target >= 1 and target <= item_count() then
@@ -787,7 +895,7 @@ local function setup_hub_keymaps()
 	-- Rename playlist 'r' on Playlists tab (works from either pane)
 	vim.keymap.set("n", "r", function()
 		if M.active_tab == 4 then
-			local pl_name = M.playlist_names[M.selected_pl_idx]
+			local pl_name = M.selected_playlist()
 			if pl_name and type(pl_name) == "string" then
 				vim.ui.input({ prompt = "Rename playlist: ", default = pl_name }, function(input)
 					if input and vim.trim(input) ~= "" and vim.trim(input) ~= pl_name then
@@ -911,10 +1019,10 @@ function M.open_playlists(name)
 	end
 	M.playlist_col = 1
 	M.selected_pl_track_idx = 1
+	M.filters.names, M.filters.tracks = nil, nil
 	M.select(vim.fn.index(M.playlist_names, match) + 1)
 end
 
-local is_closing = false
 function M.close(wiping)
 	if is_closing then return end
 	is_closing = true
@@ -924,6 +1032,8 @@ function M.close(wiping)
 	M.stop_search_job()
 	M.search_loading, M.search_loading_more = false, false
 	M.close_search_prompt()
+	close_filter_prompt()
+	M.filters = {}
 	if M.search_prompt_buf and vim.api.nvim_buf_is_valid(M.search_prompt_buf) then
 		pcall(vim.api.nvim_buf_delete, M.search_prompt_buf, { force = true })
 	end

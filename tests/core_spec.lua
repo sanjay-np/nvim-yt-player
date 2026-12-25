@@ -97,6 +97,30 @@ local function run()
 		check(mpv.start() and vim.tbl_contains(args, prefix .. "android,tv_simply"), "Lost configured playback clients")
 		yt.config.youtube.player_client = ""
 		mpv.mpv_job_id = nil
+		check(not table.concat(args, " "):find("cookies", 1, true), "Playback used browser cookies without being asked to")
+		yt.config.youtube.cookies_from_browser = "chrome:Profile 1"
+		check(mpv.start() and vim.tbl_contains(args, "--ytdl-raw-options-append=cookies-from-browser=chrome:Profile 1"),
+			"Playback ignored the browser login")
+		mpv.mpv_job_id = nil
+
+		-- Accounts used with yt-dlp can get banned: only imports may use the login.
+		local ytdlp = require("yt-player.ytdlp")
+		local run_ytdlp = ytdlp.run
+		ytdlp.run = function(list) args = list end
+		ytdlp.tracks("https://www.youtube.com/playlist?list=LL", nil, nil, function() end, function() end)
+		local position
+		for index, arg in ipairs(args) do
+			if arg == "--cookies-from-browser" then position = index end
+		end
+		check(position and args[position + 1] == "chrome:Profile 1" and args[position + 2] == "--", "Playlist import ignored the browser login")
+		require("yt-player.search").search("query", 5, 0, function() end)
+		check(not vim.tbl_contains(args, "--cookies-from-browser"), "Search used the browser login")
+		radio.get_related_tracks("aaaaaaaaaaa", 5, function() end)
+		check(not vim.tbl_contains(args, "--cookies-from-browser"), "Radio used the browser login")
+		yt.config.youtube.cookies_from_browser = ""
+		ytdlp.tracks("https://www.youtube.com/playlist?list=LL", nil, nil, function() end, function() end)
+		check(not vim.tbl_contains(args, "--cookies-from-browser"), "Import used browser cookies without being asked to")
+		ytdlp.run = run_ytdlp
 		vim.fn.jobstart, vim.fn.executable, mpv._connect_ipc_with_retry = start, executable, connect
 	end
 
@@ -161,6 +185,172 @@ local function run()
 		mpv.ipc_pipe, mpv.ipc_connected = nil, false
 	end
 
+	-- What closing the last Neovim does to the player. A small server stands in
+	-- for mpv; like mpv, it only counts what it read before the client left.
+	do
+		local uv = vim.uv or vim.loop
+		local sleep, session = require("yt-player.sleep"), require("yt-player.session")
+		local server, client, received, reply_error, reply_delay
+		local function names()
+			return vim.tbl_map(function(command)
+				return table.concat(vim.tbl_map(tostring, vim.list_slice(command, 1, 3)), " ")
+			end, received)
+		end
+		local function open_player()
+			received, reply_error, reply_delay = {}, "success", 0
+			os.remove(mpv.ipc_socket_path)
+			server = uv.new_pipe(false)
+			assert(server:bind(mpv.ipc_socket_path))
+			server:listen(1, function()
+				client = uv.new_pipe(false)
+				server:accept(client)
+				local buffer = ""
+				client:read_start(function(_, data)
+					buffer = buffer .. (data or "")
+					for line in buffer:gmatch("([^\n]*)\n") do
+						local message = vim.json.decode(line)
+						local function reply()
+							if client:is_closing() then return end
+							table.insert(received, message.command)
+							client:write(vim.json.encode({ request_id = message.request_id or 0, error = reply_error }) .. "\n")
+						end
+						if reply_delay == 0 then
+							reply()
+						else
+							local timer = uv.new_timer()
+							timer:start(reply_delay, 0, function() timer:close(); reply() end)
+						end
+					end
+					buffer = buffer:match("[^\n]*$")
+				end)
+			end)
+		end
+		local function attach()
+			open_player()
+			mpv.shutting_down = false
+			check(mpv.attach_if_running(), "Did not attach to the stand-in player")
+			check(vim.wait(3000, function() return #received > 20 end, 5), "Stand-in player got no commands")
+		end
+		local function event(name, data)
+			mpv._handle_ipc_message(vim.json.encode({ event = "property-change", name = name, data = data }))
+		end
+		-- Shut down, then report what mpv got and whether its socket is still there.
+		local function leave()
+			received = {}
+			mpv.shutdown()
+			local result, kept = names(), vim.fn.getftype(mpv.ipc_socket_path) == "socket"
+			if client and not client:is_closing() then client:close() end
+			server:close()
+			client = nil
+			vim.wait(20, function() return false end)
+			return result, kept
+		end
+
+		attach()
+		check(names()[1] == "set_property idle yes", "Attaching did not stop mpv from exiting after the queue: " .. names()[1])
+		event("pause", false)
+		local commands, kept = leave()
+		check(vim.deep_equal(commands, { "quit" }) and not kept, "Music went on without keep_playing: " .. vim.inspect(commands))
+
+		yt.config.keep_playing = true
+		attach()
+		event("pause", false)
+		reply_delay = 100 -- leaving before mpv has read the command would lose it
+		commands, kept = leave()
+		check(vim.deep_equal(commands, { "set_property idle no" }), "Player was not left playing: " .. vim.inspect(commands))
+		check(kept, "Lost the socket of a player that keeps playing")
+
+		-- Nothing audible is worth keeping.
+		attach()
+		event("pause", true)
+		commands, kept = leave()
+		check(vim.deep_equal(commands, { "quit" }) and not kept, "Left a paused player behind: " .. vim.inspect(commands))
+		attach()
+		event("pause", false)
+		event("idle-active", true)
+		check(vim.deep_equal((leave()), { "quit" }), "Left an idle player behind")
+
+		-- mpv takes over a running sleep timer.
+		attach()
+		event("pause", false)
+		sleep.on_shared({ deadline = 4102444800123, action = "stop", pid = 1 })
+		commands, kept = leave()
+		local script = vim.fn.stdpath("cache") .. "/nvim-yt-player/sleep_timer.lua"
+		check(vim.deep_equal(commands, { "load-script " .. script }) and kept, "Sleep timer was not handed over: " .. vim.inspect(commands))
+		attach()
+		event("pause", false)
+		sleep.on_shared({ deadline = 4102444800123, action = "stop", pid = 1 })
+		reply_error = "error running command"
+		commands, kept = leave()
+		check(commands[2] == "quit" and not kept, "Music went on although its sleep timer was lost")
+
+		-- Neovim can close before it has connected. It must not cut off a player
+		-- that goes on, whatever this Neovim is configured to do.
+		for _, keep in ipairs({ true, false }) do
+			yt.config.keep_playing = keep
+			open_player()
+			mpv.shutting_down = false
+			mpv.attach_if_running()
+			commands, kept = leave()
+			check(#commands == 0 and kept, "Closing early lost control of a running player")
+		end
+		yt.config.keep_playing = false
+
+		-- The handed-over timer, run the way mpv would.
+		local source = table.concat(vim.fn.readfile(script), "\n")
+		check(source:find("4102444800123", 1, true), "Handover lost the deadline")
+		local function run_timer(shared, action, idle_mode, late)
+			local tick, killed, calls = nil, false, {}
+			local fake = {
+				set_property = function(name, value) table.insert(calls, name .. "=" .. value) end,
+				get_property = function() return idle_mode end,
+				get_property_native = function() return shared end,
+				set_property_native = function(name, value) table.insert(calls, name .. "=" .. tostring(value)) end,
+				command = function(name) table.insert(calls, name) end,
+				add_periodic_timer = function(_, callback)
+					tick = callback
+					return { kill = function() killed = true end }
+				end,
+			}
+			local deadline = (os.time() - late) * 1000
+			if type(shared) == "table" and not shared.deadline then shared.deadline = deadline end
+			local chunk = source:gsub("4102444800123", string.format("%.0f", deadline)):gsub('"stop"\n', '"' .. action .. '"\n', 1)
+			local env = setmetatable({ require = function() return fake end }, { __index = _G })
+			setfenv(assert(loadstring(chunk)), env)()
+			tick()
+			return table.concat(calls, " "), killed
+		end
+		local cleared = "user-data/yt-player/sleep=false"
+		check(run_timer({}, "stop", "no", 1) == "idle=no " .. cleared .. " stop", "Handed-over timer did not stop playback")
+		check(run_timer({}, "pause", "no", 1) == "idle=no " .. cleared .. " pause=true", "Handed-over timer did not pause playback")
+		check(run_timer(nil, "pause", "no", 1):find("pause=true", 1, true), "Handed-over timer needs a shared value")
+		local calls, killed = run_timer({}, "stop", "no", -60)
+		check(calls == "idle=no" and not killed, "Handed-over timer fired early")
+		calls, killed = run_timer(false, "stop", "no", 1)
+		check(calls == "idle=no" and killed, "Cancelled timer still fired")
+		calls, killed = run_timer({ deadline = 1 }, "stop", "no", 1)
+		check(calls == "idle=no" and killed, "Replaced timer still fired")
+		check(run_timer({}, "stop", "yes", 1) == "idle=no", "Timer did not leave an attached Neovim time to act")
+		check(run_timer({}, "stop", "yes", 10):find(" stop", 1, true), "Timer relied on a Neovim that does not respond")
+
+		-- mpv only knows the URLs of its queue; titles come from the last session.
+		utils.atomic_write_json(vim.fn.stdpath("data") .. "/yt-player-session.json", {
+			playlist_meta = { ["u-old"] = "Old title", ["u-kept"] = "Kept title" }, artist_map = { ["u-kept"] = "Artist" }, duration_map = { ["u-kept"] = 12 },
+		})
+		state.current.playlist_meta["u-old"] = "Newer title"
+		attach()
+		check(state.current.playlist_meta["u-kept"] == "Kept title" and state.current.artist_map["u-kept"] == "Artist"
+			and state.current.duration_map["u-kept"] == 12, "Reopened Neovim lost the queue's titles")
+		check(state.current.playlist_meta["u-old"] == "Newer title", "An old session replaced newer titles")
+		leave()
+		os.remove(vim.fn.stdpath("data") .. "/yt-player-session.json")
+		check(pcall(session.recall), "Attaching without a saved session failed")
+		sleep.stop()
+		state.current.playlist_meta, state.current.artist_map, state.current.duration_map = {}, {}, {}
+		mpv.shutting_down = false
+		notes = {}
+	end
+
 	-- Stub the transport for everything below.
 	local sent = {}
 	local shared = {} -- values published to other Neovim instances
@@ -204,8 +394,9 @@ local function run()
 		log("ERROR: [youtube] aaaaaaaaaaa: Sign in to confirm you're not a bot")
 		log("youtube-dl failed: unexpected error occurred")
 		fail(1, "unrecognized file format")
-		check(#notes == 1 and notes[1] == "YT Control: Could not play 'Known Song': Sign in to confirm you're not a bot",
-			"Failure did not name the track and yt-dlp's reason: " .. vim.inspect(notes))
+		local reason = "YT Control: Could not play 'Known Song': Sign in to confirm you're not a bot"
+		check(#notes == 1 and vim.startswith(notes[1], reason), "Failure did not name the track and yt-dlp's reason: " .. vim.inspect(notes))
+		check(notes[1]:find(":help yt-player-cookies", 1, true), "Login error did not mention the login option")
 
 		-- Reasons must not leak into the next failure.
 		event({ event = "start-file", playlist_entry_id = 2 })
@@ -225,6 +416,15 @@ local function run()
 		log("Cannot open file: No such file or directory", "file")
 		fail(1)
 		check(#notes == 1 and notes[1]:find("No such file", 1, true), "A track the user picked failed silently")
+		check(not notes[1]:find("login", 1, true), "Suggested a login for an unrelated failure")
+
+		notes = {}
+		yt.config.youtube.cookies_from_browser = "firefox"
+		event({ event = "start-file", playlist_entry_id = 1 })
+		log("ERROR: [youtube] aaaaaaaaaaa: Sign in to confirm you're not a bot")
+		fail(1)
+		check(notes[1] == reason, "Suggested a login that is already set up: " .. tostring(notes[1]))
+		yt.config.youtube.cookies_from_browser = ""
 
 		notes = {}
 		for _, reason in ipairs({ "eof", "stop", "quit", "redirect" }) do
@@ -1197,6 +1397,76 @@ local function run()
 		end)
 		check(not api.nvim_win_is_valid(hub_win), "Hub float lingered after its buffer was replaced")
 		vim.cmd("silent! %bwipeout! | silent! tabonly!")
+	end
+
+	-- Chapters of the current track.
+	do
+		local chapters = require("yt-player.chapters")
+		local list = { { title = "Opening", time = 0 }, { title = "Second", time = 20 }, { title = "", time = 50 } }
+		local now = (vim.uv or vim.loop).now
+		local clock = 100000
+		local loop = vim.uv or vim.loop
+		loop.now = function() return clock end
+		local function at(position, press)
+			clock = clock + 5000 -- well after the last jump
+			state.current.position = position
+			sent, notes = {}, {}
+			press()
+			return sent[1] and sent[1][3] or nil
+		end
+		event({ event = "property-change", name = "chapter-list", data = list })
+		check(chapters.current() == 1 or state.current.position > 20, "Chapters were not read from mpv")
+		state.current.position = 21
+		check(chapters.current() == 2 and chapters.label() == "2/3 Second", "Wrong chapter: " .. tostring(chapters.label()))
+		state.current.position = 60
+		check(chapters.title() == "Chapter 3", "Untitled chapter has no name")
+
+		local function step(delta) return function() chapters.step(delta) end end
+		check(at(21, step(1)) == 2 and vim.deep_equal(sent[1], { "set_property", "chapter", 2 }), "Next chapter is wrong")
+		check(at(22, step(-1)) == 0, "Previous chapter is wrong")
+		check(at(30, step(-1)) == 1, "Previous did not return to the start of the chapter first")
+		check(at(2, step(-1)) == 0, "Previous on the first chapter did not restart it")
+		-- mpv's own command would skip the rest of the queue's current track here.
+		check(at(60, step(1)) == nil and notes[1]:find("last chapter", 1, true), "Next on the last chapter left the track")
+		-- Quick presses arrive before mpv reports the new position.
+		at(5, function() chapters.step(1); chapters.step(1); chapters.step(1) end)
+		check(#sent == 2 and sent[2][3] == 2 and #notes == 1, "Quick presses counted from the old position: " .. vim.inspect(sent))
+		at(55, function() chapters.step(-1); chapters.step(-1) end)
+		check(#sent == 2 and sent[1][3] == 1 and sent[2][3] == 0, "Quick presses back are wrong: " .. vim.inspect(sent))
+
+		local function run_command(args) return function() require("yt-player.commands").execute({ args = args }) end end
+		check(at(5, run_command("chapter 3")) == 2 and at(5, run_command("chapter next")) == 1, ":YT chapter went to the wrong one")
+		check(at(5, run_command("chapter 4")) == nil and notes[1]:find("1 to 3", 1, true), "A missing chapter was accepted")
+		check(at(5, run_command("chapter 0")) == nil and at(5, run_command("chapter soon")) == nil and #notes == 1, "Bad chapter input was accepted")
+		local select, options, choose = vim.ui.select, nil, nil
+		vim.ui.select = function(items, _, callback) options, choose = items, callback end
+		at(21, run_command("chapter"))
+		check(#options == 3 and options[2]:find("▶ 0:20  Second", 1, true) and not options[1]:find("▶", 1, true), "Wrong chapter list: " .. vim.inspect(options))
+		choose(options[3], 3)
+		check(sent[1][3] == 2, "Chose the wrong chapter")
+		sent = {}
+		choose(nil, nil)
+		event({ event = "property-change", name = "chapter-list", data = vim.deepcopy(list) })
+		choose(options[3], 3)
+		check(#sent == 0, "Jumped in a different track than the list was for")
+		vim.ui.select = select
+
+		local status = require("yt-player.status")
+		local status_config = status.config
+		status.setup({ enabled = true, format = "{title}: {chapter}" })
+		state.current.connected, state.current.title, state.current.position = true, "Mix", 21
+		check(status.get_statusline() == "Mix: Second", "Statusline lacks the chapter: " .. status.get_statusline())
+
+		-- One chapter is the whole track; mpv sends none for the next one.
+		event({ event = "property-change", name = "chapter-list", data = { { title = "All", time = 0 } } })
+		check(#chapters.list() == 0 and not chapters.label(), "A single chapter was offered")
+		event({ event = "property-change", name = "chapter-list" })
+		check(at(5, step(1)) == nil and notes[1]:find("no chapters", 1, true), "A track without chapters did not say so")
+		check(#state.current.chapters == 0 and status.get_statusline() == "Mix: ", "Chapters of the last track stayed")
+		status.setup(status_config)
+		state.current.title = nil
+		loop.now = now
+		sent, notes = {}, {}
 	end
 
 	-- The palette follows a theme change but leaves user overrides alone.

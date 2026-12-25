@@ -7,6 +7,7 @@ local layout = require("yt-player.ui.layout")
 local progress = require("yt-player.ui.components.progress")
 local visualizer = require("yt-player.ui.components.visualizer")
 local deck = require("yt-player.ui.components.deck")
+local chapters = require("yt-player.chapters")
 
 local tabs = { "Deck", "Search", "Queue", "Playlists", "History" }
 
@@ -39,6 +40,7 @@ function M.render(hub, width, height, cover)
 	local show_transport = rich_shell
 	if show_transport then height = height - 2 end
 	hub.pane_columns = {}
+	hub.filter_slot = nil
 	local legacy_footer = vim.fn.has("nvim-0.10") == 0
 	if legacy_footer then height = height - 1 end
 	local function highlight(line, group, first, last)
@@ -86,10 +88,40 @@ function M.render(hub, width, height, cover)
 		local artist = item.channel or (state.artist_map or {})[item.filename or item.url] or ""
 		return width >= 100 and layout.pair(artist, duration(item), 28):gsub("%s+$", "") or duration(item)
 	end
+	-- The last line of a list: its range, or the filter that narrows it down.
+	-- The Hub puts the filter's input over the text in `filter_slot`.
+	local function list_footer(first, last, count, hint, boxed)
+		local query = hub.filters[hub.list_key()]
+		local range = string.format("%d–%d of %d", first, last, count)
+		if not query then
+			body(boxed and layout.rule(content_width, range, hint, true) or layout.pair(range, hint, content_width), boxed and "YtPlayerFrame" or "YtPlayerMuted")
+			return
+		end
+		local matches = count == 0 and "NO MATCHES" or range
+		local label = "FILTER "
+		-- Room left between the label and the count, including the box's border.
+		local column = #label + (boxed and 5 or 2)
+		local space = content_width - #label - vim.fn.strdisplaywidth(matches) - (boxed and 9 or 2)
+		if space < 8 then
+			matches, space = nil, content_width - #label - (boxed and 6 or 0)
+		end
+		space = math.max(1, space)
+		local text = label .. utils.safe_truncate(query, space)
+		body(boxed and layout.rule(content_width, text, matches, true) or layout.pair(text, matches, content_width), boxed and "YtPlayerFrame" or "YtPlayerMuted")
+		local start = lines[#lines]:find(label, 1, true)
+		if start then highlight(#lines, "YtPlayerAccent", start - 1, start - 1 + #text) end
+		hub.filter_slot = { row = #lines - 1, col = column, width = space }
+	end
+	local function position_of(visible, index)
+		return visible and vim.fn.index(visible, index) + 1 or index
+	end
 	local function list(items, selected, render_row, boxed)
+		local visible = hub.visible(hub.list_key(), items)
+		local count = visible and #visible or #items
 		local capacity = math.max(1, height - #lines - 1)
-		local first, last = layout.viewport(#items, selected, capacity)
-		for index = first, last do
+		local first, last = layout.viewport(count, position_of(visible, selected), capacity)
+		for position = first, last do
+			local index = visible and visible[position] or position
 			local text, group = render_row(items[index], index, index == selected)
 			body(boxed and layout.inset(text, content_width) or text, boxed and "YtPlayerFrame" or group)
 			if boxed then
@@ -100,11 +132,11 @@ function M.render(hub, width, height, cover)
 			map_row(1, index)
 		end
 		if #items > 0 then
+			if count == 0 then (boxed and panel or body)("No matches.", "YtPlayerMuted") end
 			if boxed then
 				while #lines < height - 1 do panel("") end
 			end
-			local range = string.format("%d–%d of %d", first, last, #items)
-			body(boxed and layout.rule(content_width, range, "j/k SELECT", true) or layout.pair(range, "j/k Select", content_width), boxed and "YtPlayerFrame" or "YtPlayerMuted")
+			list_footer(first, last, count, boxed and "j/k SELECT" or "j/k Select", boxed)
 		end
 	end
 	if width < 24 or height < 8 then
@@ -185,11 +217,14 @@ function M.render(hub, width, height, cover)
 		local status = state.playing and "PLAYING" or (has_track and "PAUSED" or "READY")
 		if height >= 14 then body(layout.pair("NOW PLAYING", status, content_width), "YtPlayerAccent") end
 		body(has_track and utils.resolve_title(state.title, state) or "Your next listening session starts here", "YtPlayerTitleText")
-		if height >= 12 then body(has_track and (state.artist or "Unknown artist") or "Press / to find music, podcasts, and live streams.", "YtPlayerArtist") end
+		if height >= 12 then
+			body(has_track and layout.pair(state.artist or "Unknown artist", chapters.label(state), content_width)
+				or "Press / to find music, podcasts, and live streams.", "YtPlayerArtist")
+		end
 		if height >= 18 then body() end
 		local elapsed = utils.format_time(state.position)
 		local total = (state.duration or 0) > 0 and utils.format_time(state.duration) or "--:--"
-		local bar = progress.bar(state.position, state.duration, math.max(1, content_width - #elapsed - #total - 2), "slider")
+		local bar = progress.bar(state.position, state.duration, math.max(1, content_width - #elapsed - #total - 2), "slider", chapters.list(state))
 		body(elapsed .. " " .. bar .. " " .. total, "YtPlayerProgress")
 		if height >= 24 and width >= 60 and visualizer.current_style ~= "none" then
 			body(visualizer.next_frame(visualizer.current_style, state.playing), "YtPlayerActive")
@@ -312,10 +347,12 @@ function M.render(hub, width, height, cover)
 		local playlists = require("yt-player.playlists").get_all()
 		hub.playlist_names = vim.tbl_keys(playlists)
 		table.sort(hub.playlist_names)
-		hub.selected_pl_idx = math.max(1, math.min(hub.selected_pl_idx, #hub.playlist_names))
-		local name = hub.playlist_names[hub.selected_pl_idx]
+		local p_visible = hub.visible("names", hub.playlist_names)
+		hub.set_playlist(hub.snap(hub.selected_pl_idx, hub.playlist_names, p_visible))
+		local name = hub.selected_playlist()
 		local tracks = name and playlists[name] or {}
-		hub.selected_pl_track_idx = math.max(1, math.min(hub.selected_pl_track_idx, #tracks))
+		local t_visible = hub.visible("tracks", tracks)
+		hub.selected_pl_track_idx = hub.snap(hub.selected_pl_track_idx, tracks, t_visible)
 		local boxed = height >= 12
 		local inner = boxed and content_width - 4 or content_width
 		body(boxed and layout.rule(content_width, "LOCAL PLAYLISTS", #hub.playlist_names .. " SAVED") or layout.pair("LOCAL PLAYLISTS", #hub.playlist_names .. " saved", content_width), boxed and "YtPlayerFrame" or "YtPlayerAccent")
@@ -335,33 +372,48 @@ function M.render(hub, width, height, cover)
 			local left_width = split and math.floor((inner - 3) * 0.38) or inner
 			local right_width = inner - left_width - 3
 			local show_tracks = not split and hub.playlist_col == 2
-			if split then split_panel("COLLECTION", "TRACKS · " .. name, left_width, right_width, "YtPlayerAccent", "YtPlayerAccent")
-			elseif boxed then panel(show_tracks and "TRACKS · " .. name or "COLLECTION", "YtPlayerAccent")
-			else body(show_tracks and "TRACKS · " .. name or "COLLECTION", "YtPlayerAccent") end
+			-- The bottom line only shows the filter of the active pane.
+			local function heading(text, key)
+				local query = hub.filters[key]
+				return query and query ~= "" and text .. " · “" .. query .. "”" or text
+			end
+			local p_heading, t_heading = heading("COLLECTION", "names"), heading("TRACKS · " .. (name or "—"), "tracks")
+			if split then split_panel(p_heading, t_heading, left_width, right_width, "YtPlayerAccent", "YtPlayerAccent")
+			elseif boxed then panel(show_tracks and t_heading or p_heading, "YtPlayerAccent")
+			else body(show_tracks and t_heading or p_heading, "YtPlayerAccent") end
 			local capacity = math.max(1, height - #lines - 1)
-			local p_first, p_last = layout.viewport(#hub.playlist_names, hub.selected_pl_idx, capacity)
-			local t_first, t_last = layout.viewport(#tracks, hub.selected_pl_track_idx, capacity)
+			local p_count, t_count = p_visible and #p_visible or #hub.playlist_names, t_visible and #t_visible or #tracks
+			local p_first, p_last = layout.viewport(p_count, position_of(p_visible, hub.selected_pl_idx), capacity)
+			local t_first, t_last = layout.viewport(t_count, position_of(t_visible, hub.selected_pl_track_idx), capacity)
 			local count = split and math.max(p_last - p_first + 1, t_last - t_first + 1)
-				or (show_tracks and math.max(1, t_last - t_first + 1) or p_last - p_first + 1)
-			for offset = 1, boxed and capacity or math.min(count, capacity) do
-				local p_index, t_index = p_first + offset - 1, t_first + offset - 1
-				local p_name = p_index <= p_last and hub.playlist_names[p_index]
-				local item = t_index <= t_last and tracks[t_index]
+				or (show_tracks and t_last - t_first + 1 or p_last - p_first + 1)
+			for offset = 1, boxed and capacity or math.min(math.max(1, count), capacity) do
+				local p_row, t_row = p_first + offset - 1, t_first + offset - 1
+				local p_index = p_row <= p_last and (p_visible and p_visible[p_row] or p_row) or 0
+				local t_index = t_row <= t_last and (t_visible and t_visible[t_row] or t_row) or 0
+				local p_name, item = hub.playlist_names[p_index], tracks[t_index]
 				local left = p_name and layout.track(p_index, p_name, tostring(#playlists[p_name]), left_width, selected_marker(p_index == hub.selected_pl_idx)) or ""
 				local right = item and track(item, t_index, split and right_width or inner, t_index == hub.selected_pl_track_idx, duration(item), is_current(item)) or ""
 				local left_group = p_index == hub.selected_pl_idx and (hub.playlist_col == 1 and "YtPlayerSelected" or "YtPlayerAccent") or "YtPlayerText"
 				local right_group = t_index == hub.selected_pl_track_idx and hub.playlist_col == 2 and "YtPlayerSelected" or (item and is_current(item) and "YtPlayerPlaying" or "YtPlayerText")
-				if #tracks == 0 and offset == 1 then right = "No tracks saved yet." end
+				if offset == 1 then
+					if p_count == 0 then left = "No matches." end
+					if name and #tracks == 0 then right = "No tracks saved yet."
+					elseif name and t_count == 0 then right = "No matches." end
+				end
 				if split then split_panel(left, right, left_width, right_width, left_group, right_group)
 				elseif boxed then panel(show_tracks and right or left, show_tracks and right_group or left_group)
 				else body(show_tracks and right or left, show_tracks and right_group or left_group) end
 				if p_name and (split or not show_tracks) then map_row(1, p_index) end
 				if item and (split or show_tracks) then map_row(2, t_index) end
 			end
-			local first, last, total = p_first, p_last, #hub.playlist_names
-			if hub.playlist_col == 2 then first, last, total = t_first, t_last, #tracks end
-			local range = total > 0 and string.format("%d–%d of %d", first, last, total) or "EMPTY PLAYLIST"
-			body(boxed and layout.rule(content_width, range, "Enter PLAY · a QUEUE", true) or range .. "   ·   Enter Play   ·   a Queue", boxed and "YtPlayerFrame" or "YtPlayerMuted")
+			local first, last, total = p_first, p_last, p_count
+			if hub.playlist_col == 2 then first, last, total = t_first, t_last, t_count end
+			if total > 0 or hub.filters[hub.list_key()] then
+				list_footer(first, last, total, boxed and "Enter PLAY · a QUEUE" or "Enter Play · a Queue", boxed)
+			else
+				body(boxed and layout.rule(content_width, "EMPTY PLAYLIST", "Enter PLAY · a QUEUE", true) or "EMPTY PLAYLIST", boxed and "YtPlayerFrame" or "YtPlayerMuted")
+			end
 		end
 	elseif hub.active_tab == 5 then
 		local history = require("yt-player.history").get()
@@ -391,7 +443,9 @@ function M.render(hub, width, height, cover)
 		divider()
 		body(deck.transport(state, content_width), "YtPlayerTransport")
 	end
-	if legacy_footer then body("/ Search   ·   ? Help   ·   q Close", "YtPlayerKeyHint") end
+	if legacy_footer then
+		body((hub.filters[hub.list_key()] and "Esc Clear filter" or "/ Search") .. "   ·   ? Help   ·   q Close", "YtPlayerKeyHint")
+	end
 	return lines, highlights, rows, indices, art_slot, details_item
 end
 

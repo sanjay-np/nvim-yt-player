@@ -80,6 +80,7 @@ function M.get_statusline()
 		title = title,
 		artist = state.artist or "",
 		album = state.album or "",
+		chapter = require("yt-player.chapters").title(state) or "",
 		position = utils.format_time(state.position),
 		duration = utils.format_time(state.duration),
 		volume = tostring(math.floor(state.volume or 100)),

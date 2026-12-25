@@ -202,6 +202,52 @@ function M.on_disconnect()
 	shared_deadline = nil
 end
 
+-- Runs inside mpv once no Neovim is left to watch the timer. It uses the shared
+-- value like any other instance would, so a Neovim opened later can still cancel
+-- or replace the timer.
+local HANDOVER_SCRIPT = [[
+-- Written by yt-player: finishes a sleep timer after the last Neovim has closed.
+local mp = require 'mp'
+local DEADLINE, ACTION = %.0f, "%s"
+local SHARED = "user-data/yt-player/sleep"
+
+-- Exit at the end of the queue instead of waiting for commands.
+mp.set_property("idle", "no")
+
+local timer
+timer = mp.add_periodic_timer(1, function()
+    local shared = mp.get_property_native(SHARED)
+    if shared == false or (type(shared) == "table" and shared.deadline ~= DEADLINE) then
+        timer:kill() -- cancelled, finished or replaced
+        return
+    end
+    -- An attached Neovim sets "idle" back and acts itself; only step in if it is late.
+    local grace = mp.get_property("idle") == "no" and 0 or 5000
+    if os.time() * 1000 < DEADLINE + grace then return end
+    timer:kill()
+    mp.set_property_native(SHARED, false)
+    if ACTION == "stop" then
+        mp.command("stop")
+    else
+        mp.set_property_native("pause", true)
+    end
+end)
+]]
+
+--- Write an mpv script that finishes the active timer without Neovim. It also
+--- makes mpv exit at the end of the queue.
+---@return string|nil path  nil if there is no timer or the file can't be written
+function M.handover_script()
+	if not M.deadline then return end
+	local path = vim.fn.stdpath("cache") .. "/nvim-yt-player/sleep_timer.lua"
+	require("yt-player.utils").ensure_dir(path)
+	local file = io.open(path, "w")
+	if not file then return end
+	local deadline = shared_deadline or wall_ms() + (M.deadline - uv.now())
+	local written = file:write(HANDOVER_SCRIPT:format(deadline, M.action == "stop" and "stop" or "pause"))
+	return file:close() and written and path or nil
+end
+
 --- Start (or restart) a sleep timer that pauses or stops playback after `seconds`.
 ---@param seconds number
 ---@return boolean started

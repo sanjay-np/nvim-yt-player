@@ -81,6 +81,9 @@ local function build_player_content(state, width, panel, cover_id)
 	if panel then
 		add()
 		add("Space Pause  ·  b/n Skip  ·  +/- Volume", "YtPlayerKeyHint")
+		if #require("yt-player.chapters").list(state) > 0 then
+			add("[ / ] Chapter  ·  c All chapters", "YtPlayerMuted")
+		end
 		add("h/l Seek  ·  r Radio  ·  q Close", "YtPlayerMuted")
 	end
 	return lines, highlights, art_slot
@@ -155,6 +158,8 @@ local function setup_keymaps(buf, is_float)
 		require("yt-player").cycle_repeat()
 		vim.defer_fn(refresh, 150)
 	end, o)
+
+	require("yt-player.chapters").set_keymaps(o, refresh)
 end
 
 ---------- FLOATING MINI HUD ----------

@@ -148,6 +148,15 @@ function M.check()
 		r.ok("youtube.player_client is empty (yt-dlp chooses clients)")
 	end
 
+	local browser = config.youtube and config.youtube.cookies_from_browser
+	if type(browser) == "string" and browser ~= "" then
+		r.ok("youtube.cookies_from_browser = " .. browser .. " (used for playback and playlist imports)")
+	end
+
+	if config.keep_playing then
+		r.ok("keep_playing is enabled (music goes on after the last Neovim closes)")
+	end
+
 	if config.sponsorblock then
 		if has("curl") then
 			r.ok("SponsorBlock is enabled")

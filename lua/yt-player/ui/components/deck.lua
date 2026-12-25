@@ -6,6 +6,7 @@ local layout = require("yt-player.ui.layout")
 local theme = require("yt-player.ui.theme")
 local progress = require("yt-player.ui.components.progress")
 local visualizer = require("yt-player.ui.components.visualizer")
+local chapters = require("yt-player.chapters")
 
 function M.repeat_label(state)
 	return state_mod.repeat_mode(state):upper()
@@ -14,7 +15,7 @@ end
 local function timeline(state, width)
 	local elapsed = utils.format_time(state.position)
 	local total = (state.duration or 0) > 0 and utils.format_time(state.duration) or "--:--"
-	local bar = progress.bar(state.position, state.duration, math.max(1, width - #elapsed - #total - 2), "slider")
+	local bar = progress.bar(state.position, state.duration, math.max(1, width - #elapsed - #total - 2), "slider", chapters.list(state))
 	return utils.safe_truncate(elapsed .. " " .. bar .. " " .. total, width)
 end
 
@@ -59,11 +60,12 @@ function M.render(state, width, opts)
 	local settings = string.format("%s  ·  %.2fx  ·  RADIO %s", volume, state.speed or 1, state.radio_enabled and "ON" or "OFF")
 	local sleep = require("yt-player.sleep").status_text()
 	if sleep then settings = settings .. "  ·  " .. sleep end
+	local chapter = has_track and chapters.label(state)
 	local text, groups = {}, {}
 	if tall then
 		local wrapped = layout.wrap(title, text_width, 2)
 		text = {
-			wrapped[1] or title, wrapped[2] or state.album or "YOUTUBE AUDIO",
+			chapter and title or wrapped[1] or title, chapter and "CHAPTER " .. chapter or wrapped[2] or state.album or "YOUTUBE AUDIO",
 			artist, controls, timeline(state, text_width),
 			layout.pair((state.duration or 0) > 0 and "−" .. utils.format_time(math.max(0, state.duration - (state.position or 0))) .. " remaining" or "Live / unknown duration",
 				#(state.playlist or {}) > 0 and string.format("TRACK %02d / %02d", math.max(1, (state.playlist_pos or 0) + 1), #state.playlist) or "QUEUE EMPTY", text_width),
@@ -71,7 +73,7 @@ function M.render(state, width, opts)
 		}
 		groups = { "YtPlayerTitleText", "YtPlayerMuted", "YtPlayerArtist", "YtPlayerControl", "YtPlayerProgress", "YtPlayerMuted", "YtPlayerRadio" }
 	else
-		text = { title, artist, controls, timeline(state, text_width), settings }
+		text = { title, layout.pair(artist, chapter, text_width), controls, timeline(state, text_width), settings }
 		groups = { "YtPlayerTitleText", "YtPlayerArtist", "YtPlayerControl", "YtPlayerProgress", "YtPlayerMuted" }
 	end
 	local output = {}

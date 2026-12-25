@@ -370,6 +370,208 @@ local function run()
 		hub.close()
 	end
 
+	-- A filter hides rows but keeps their real numbers, so actions hit the right item.
+	do
+		local mpv_commands
+		local function press(...)
+			commands = {}
+			for _, lhs in ipairs({ ... }) do key(hub.buf_id, lhs) end
+			mpv_commands = commands
+		end
+		local function type_filter(text)
+			if not hub.filter_prompt then key(hub.buf_id, "f") end
+			check(api.nvim_get_current_win() == hub.filter_prompt.win, "Filter input is not focused")
+			api.nvim_buf_set_lines(hub.filter_prompt.buf, 0, -1, false, { text })
+			api.nvim_exec_autocmds("TextChangedI", { buffer = hub.filter_prompt.buf })
+		end
+		local function shown(column)
+			local indices = vim.tbl_keys(hub.item_rows[column or 1])
+			table.sort(indices)
+			return indices
+		end
+		local function screen() return table.concat(fits(hub.win_id, hub.buf_id, true), "\n") end
+
+		size(120, 36)
+		hub.open(3)
+		hub.select(50)
+		type_filter("CAFÉ track 01")
+		check(vim.deep_equal(shown(), { 1, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 }), "Wrong matches: " .. vim.inspect(shown()))
+		check(hub.selection[3] == 1, "First match is not selected")
+		check(screen():find("FILTER CAFÉ track 01", 1, true) and screen():find("1–11 of 11", 1, true), "Filter is not visible")
+		type_filter("NAME · 音楽 42")
+		check(vim.deep_equal(shown(), { 42 }), "Artists are not searched")
+		type_filter("track 01")
+		key(hub.filter_prompt.buf, "<CR>")
+		check(not hub.filter_prompt and api.nvim_get_current_win() == hub.win_id, "Enter did not return to the list")
+		press("j", "j")
+		check(hub.selection[3] == 11, "Wrong track after moving down: " .. hub.selection[3])
+		press("G")
+		check(hub.selection[3] == 19, "G left the filtered list")
+		press("j")
+		check(hub.selection[3] == 19, "Moved past the last match")
+		press("gg")
+		check(hub.selection[3] == 1, "gg left the filtered list")
+		press("<C-D>")
+		check(hub.selection[3] == 19, "Page down left the filtered list")
+		press("k")
+		press("<CR>")
+		check(vim.deep_equal(mpv_commands, { { "playlist-play-index", 17 } }), "Enter played the wrong track")
+		press("dd")
+		check(vim.deep_equal(mpv_commands, { { "playlist-remove", 17 } }), "dd removed the wrong track")
+		press("P")
+		check(vim.deep_equal(mpv_commands[1], { "playlist-move", 17, 1 }), "P moved the wrong track")
+		hub.select(12)
+		press("J", "K")
+		check(#mpv_commands == 0, "Moved a track past hidden ones")
+
+		-- Removing the selected match leaves the next one selected.
+		state.playlist = vim.list_slice(tracks, 1, 11)
+		vim.list_extend(state.playlist, vim.list_slice(tracks, 13, 100))
+		hub.refresh()
+		check(hub.selection[3] == 12 and state.playlist[12] == tracks[13], "Selection was lost after removing a match")
+		state.playlist = tracks
+
+		-- Nothing may happen to a track that is not on screen.
+		type_filter("no such track")
+		check(#shown() == 0 and screen():find("No matches.", 1, true) and screen():find("NO MATCHES", 1, true), "Empty result is not explained")
+		key(hub.filter_prompt.buf, "<CR>")
+		press("<CR>", "dd", "P", "a", "s", "j", "k", "G")
+		check(#mpv_commands == 0, "A hidden track was changed: " .. vim.inspect(mpv_commands))
+		press("<Esc>")
+		check(hub.win_id and #shown() > 10 and not hub.filters[3], "Esc did not just clear the filter")
+
+		-- Clearing keeps the match selected, to see it among its neighbours.
+		type_filter("track 077")
+		key(hub.filter_prompt.buf, "<Esc>")
+		check(hub.selection[3] == 77 and hub.item_rows[1][76] and not hub.filter_prompt, "Clearing the filter lost the match")
+		type_filter("  ")
+		key(hub.filter_prompt.buf, "<CR>")
+		check(not hub.filters[3], "An empty filter stayed on")
+
+		-- Leaving the input another way keeps the filter; another tab has its own.
+		type_filter("track 05")
+		api.nvim_set_current_win(hub.win_id)
+		vim.wait(200, function() return not hub.filter_prompt end)
+		check(not hub.filter_prompt and hub.filters[3] == "track 05", "Leaving the input lost the filter")
+		type_filter("track 05")
+		hub.switch_tab(5)
+		check(not hub.filter_prompt and #shown() > 10, "The filter followed to another tab")
+		type_filter("track 09")
+		key(hub.filter_prompt.buf, "<CR>")
+		local before = #loaded
+		press("G", "<CR>")
+		check(#loaded == before + 1 and loaded[#loaded] == tracks[99].url, "Wrong history track played")
+		hub.switch_tab(3)
+		check(hub.filters[3] == "track 05" and shown()[2] == 50, "The queue's filter was lost")
+		type_filter("track 05")
+		hub.switch_tab(5)
+		check(not hub.filter_prompt and hub.filters[5] == "track 09", "The input moved to another filtered tab")
+
+		-- Both playlist panes, and the tracks belong to a visible playlist.
+		hub.switch_tab(4)
+		type_filter("playlist 02")
+		check(vim.deep_equal(shown(), { 2, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29 }) and hub.selected_pl_idx == 2, "Wrong playlists: " .. vim.inspect(shown()))
+		key(hub.filter_prompt.buf, "<CR>")
+		press("j", "l")
+		type_filter("track 002")
+		check(vim.deep_equal(shown(2), { 2 }) and #shown(1) == 11, "Panes share a filter")
+		check(screen():find("COLLECTION · “playlist 02”", 1, true), "The other pane's filter is not visible")
+		key(hub.filter_prompt.buf, "<CR>")
+		before = #loaded
+		press("<CR>")
+		check(#loaded == before + 1 and loaded[#loaded] == tracks[2].url, "Wrong playlist track played")
+		press("h", "j")
+		check(hub.selected_pl_idx == 21 and not hub.filters.tracks, "Another playlist kept the track filter")
+		type_filter("nothing here")
+		key(hub.filter_prompt.buf, "<CR>")
+		local select_ui, input_ui, asked = vim.ui.select, vim.ui.input, false
+		vim.ui.select, vim.ui.input = function() asked = true end, function() asked = true end
+		before = #loaded
+		press("dd", "r", "<CR>", "P", "l", "dd", "<CR>", "a", "h")
+		check(not asked and #loaded == before, "A hidden playlist was changed")
+		vim.ui.select, vim.ui.input = select_ui, input_ui
+		hub.open_playlists("Playlist 050 · お気に入り")
+		check(hub.selected_pl_idx == 50 and hub.item_rows[1][50], "A filter hid the playlist opened by name")
+
+		-- The input stays on its line at every size.
+		for _, dimensions in ipairs({ { 160, 48 }, { 100, 28 }, { 80, 21 }, { 60, 20 }, { 40, 18 }, { 40, 14 }, { 30, 14 } }) do
+			size(dimensions[1], dimensions[2])
+			for _, target in ipairs({ { 1 }, { 3 }, { 4 }, { 4, "l" }, { 5 } }) do
+				hub.close()
+				hub.open(target[1])
+				if target[1] == 4 then
+					key(hub.buf_id, "h")
+					hub.select(50)
+				end
+				if target[2] then key(hub.buf_id, target[2]) end
+				local where = string.format(" (tab %d, %dx%d)", target[1], dimensions[1], dimensions[2])
+				type_filter(string.rep("track ", 30))
+				local lines = fits(hub.win_id, hub.buf_id, true)
+				local slot = hub.filter_slot
+				check(lines[slot.row + 1]:find("FILTER track", 1, true), "Filter input is on the wrong line" .. where)
+				check(vim.fn.strdisplaywidth(lines[slot.row + 1]:match("^(.-FILTER )")) == slot.col, "Filter input is misaligned" .. where)
+				check(slot.col + slot.width <= api.nvim_win_get_width(hub.win_id) - 2, "Filter input overflows" .. where)
+				check(#shown(target[2] and 2 or 1) > 0, "No matches shown" .. where)
+				-- Neither a long filter nor the input itself hides the number of matches.
+				local complete = "%d of %d+ "
+				check(dimensions[1] < 60 or (lines[slot.row + 1] .. " "):find(complete), "Number of matches is cut off" .. where)
+				type_filter("track")
+				lines, slot = fits(hub.win_id, hub.buf_id, true), hub.filter_slot
+				local line = lines[slot.row + 1] .. " "
+				check(not line:find(complete) or vim.fn.strcharpart(line, slot.col + slot.width):find("%d%D+%d+ of %d+ "),
+					"Filter input covers the number of matches" .. where)
+				type_filter("no such track")
+				fits(hub.win_id, hub.buf_id, true)
+			end
+		end
+		size(120, 36)
+		hub.open(2)
+		check(not hub.filter_prompt, "Search results got a filter")
+		key(hub.buf_id, "f")
+		check(not hub.filter_prompt, "Search results got a filter")
+
+		-- Closing with the input open leaves nothing behind.
+		hub.open(3)
+		type_filter("track 05")
+		local prompt_win = hub.filter_prompt.win
+		hub.close()
+		check(not api.nvim_win_is_valid(prompt_win) and next(hub.filters) == nil and not hub.win_id, "Closing left the filter behind")
+		commands = {}
+	end
+
+	-- Chapters show up in every player view and never break its layout.
+	do
+		state.chapters = {}
+		for index = 1, 12 do
+			state.chapters[index] = { time = (index - 1) * 25, title = "Kapitel " .. index .. " · とても長い章のタイトル with extra detail" }
+		end
+		state.position = 130
+		for _, dimensions in ipairs({ { 160, 48 }, { 100, 28 }, { 80, 21 }, { 60, 20 }, { 40, 18 } }) do
+			size(dimensions[1], dimensions[2])
+			hub.open(1)
+			local text = table.concat(fits(hub.win_id, hub.buf_id, true), "\n")
+			if dimensions[1] >= 60 then check(text:find("6/12 Kap", 1, true), "Chapter is missing at " .. dimensions[1]) end
+			hub.close()
+		end
+		size(120, 36)
+		player.open_float()
+		check(table.concat(fits(player.float.win_id, player.float.buf_id, true)):find("6/12", 1, true), "Mini player lacks the chapter")
+		commands = {}
+		key(player.float.buf_id, "]")
+		check(vim.deep_equal(commands, { { "set_property", "chapter", 6 } }), "Mini player did not go to the next chapter")
+		player.close_float()
+
+		local bar = require("yt-player.ui.components.progress").bar
+		local plain = bar(50, 100, 20, "slider")
+		local marked = bar(50, 100, 20, "slider", { { time = 0 }, { time = 25 }, { time = 75 }, { time = 100 } })
+		check(plain == string.rep("━", 10) .. "●" .. string.rep("─", 9), "Slider changed without chapters")
+		check(marked == string.rep("━", 5) .. "╋" .. string.rep("━", 4) .. "●" .. string.rep("─", 4) .. "┼" .. string.rep("─", 4), "Chapter marks are off: " .. marked)
+		check(bar(50, 100, 10, "slider", state.chapters) == bar(50, 100, 10, "slider"), "Crowded chapters were marked")
+		check(bar(0, 100, 5, "slider") == "○────" and bar(100, 100, 5, "slider") == "━━━━●", "Slider ends changed")
+		state.chapters, state.position = {}, 123
+		commands = {}
+	end
+
 	-- Reopening via toggle (:YT) resets to Deck tab and clears search state
 	hub.run_search("test song")
 	requests[#requests].callback({ tracks[1], tracks[2] })

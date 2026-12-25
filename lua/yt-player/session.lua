@@ -41,6 +41,20 @@ function M.save()
 	utils.atomic_write_json(session_path(), data)
 end
 
+--- Fill in titles, artists and lengths from a saved session.
+---@param data table|nil  defaults to the session on disk
+function M.recall(data)
+	data = data or utils.read_json_file(session_path(), {})
+	local current = require("yt-player.state").current
+	for _, name in ipairs({ "playlist_meta", "artist_map", "duration_map" }) do
+		local known = current[name] or {}
+		current[name] = known
+		for url, value in pairs(type(data[name]) == "table" and data[name] or {}) do
+			if known[url] == nil then known[url] = value end
+		end
+	end
+end
+
 --- Restore playback session from disk
 function M.restore()
 	local data, is_corrupt = utils.read_json_file(session_path(), {})
@@ -61,7 +75,6 @@ function M.restore()
 	end
 
 	local mpv = require("yt-player.mpv")
-	local state_mod = require("yt-player.state")
 
 	if not mpv.is_running() and not mpv.start() then
 		return
@@ -69,13 +82,7 @@ function M.restore()
 	vim.notify("YT Control: Resuming saved session...", vim.log.levels.INFO)
 
 	-- Restore playlist metadata so UI is immediately accurate
-	for _, name in ipairs({ "playlist_meta", "artist_map", "duration_map" }) do
-		local known = state_mod.current[name] or {}
-		state_mod.current[name] = known
-		for url, value in pairs(type(data[name]) == "table" and data[name] or {}) do
-			known[url] = value
-		end
-	end
+	M.recall(data)
 
 	-- IPC preserves command order even during startup. Timers can fire too early
 	-- for a stream or interrupt another track selected after :YT resume.

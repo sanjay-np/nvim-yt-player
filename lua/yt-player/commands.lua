@@ -160,6 +160,24 @@ local function build_subcommands()
 			nargs = 1,
 			require_running = true,
 		},
+		chapter = {
+			impl = function(args)
+				local chapters = require("yt-player.chapters")
+				args = vim.trim(args or ""):lower()
+				if args == "" then
+					chapters.pick()
+				elseif args == "next" or args == "prev" then
+					chapters.step(args == "next" and 1 or -1)
+				elseif args:match("^%d+$") then
+					chapters.go(tonumber(args))
+				else
+					vim.notify("YT Control: Use `next`, `prev` or a chapter number", vim.log.levels.ERROR)
+				end
+			end,
+			desc = "Choose a chapter, or go to one: next | prev | <number>",
+			nargs = "?",
+			require_running = true,
+		},
 		volume = {
 			impl = function(args)
 				local v = tonumber(args)
@@ -415,6 +433,7 @@ local suggestions = {
 	seek_rel = { "+5", "-5", "+10", "-10", "+30", "-30", "+60", "-60" },
 	seek = { "0", "30", "60", "120", "300" },
 	history = { "clear" },
+	chapter = { "next", "prev" },
 	sleep = { "5m", "10m", "15m", "30m", "1h", "cancel" },
 }
 

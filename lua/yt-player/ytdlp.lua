@@ -61,6 +61,14 @@ function M.run(args, on_line, done)
 	return handle
 end
 
+--- Browser to take YouTube cookies from, if configured. YouTube may ban accounts
+--- used with yt-dlp, so only requests that can need a login should use it.
+---@return string|nil
+function M.cookies_browser()
+	local browser = (require("yt-player").config.youtube or {}).cookies_from_browser
+	if type(browser) == "string" and browser ~= "" then return browser end
+end
+
 local function text(value)
 	if type(value) == "string" and value ~= "" then return value end
 end
@@ -84,6 +92,7 @@ local function parse_track(line)
 end
 
 --- Collect a page of tracks, or stream batches to on_batch for long imports.
+--- Only imports use the configured login: a playlist can be private.
 function M.tracks(url, offset, count, callback, on_batch)
 	if vim.fn.executable("yt-dlp") == 0 then
 		callback({}, "yt-dlp is not installed or not in PATH")
@@ -92,6 +101,10 @@ function M.tracks(url, offset, count, callback, on_batch)
 	local args = { "--flat-playlist", "--dump-json", "--no-warnings", "--no-download" }
 	if count then
 		vim.list_extend(args, { "--playlist-start", tostring(offset + 1), "--playlist-end", tostring(offset + count) })
+	end
+	local browser = on_batch and M.cookies_browser()
+	if browser then
+		vim.list_extend(args, { "--cookies-from-browser", browser })
 	end
 	vim.list_extend(args, { "--", url })
 	local results, scheduled = {}, false

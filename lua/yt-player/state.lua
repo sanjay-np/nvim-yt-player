@@ -22,6 +22,7 @@ M.current = {
 	playlist_meta = {},
 	artist_map = {},
 	duration_map = {},
+	chapters = {},
 	radio_enabled = true,
 	radio_fetching = false,
 }
@@ -118,6 +119,7 @@ function M.set_connected(connected)
 		pcall(vim.cmd, "redrawstatus!")
 	else
 		M.current.playlist, M.current.playlist_count = {}, 0
+		M.current.chapters = {}
 		M.set_idle()
 	end
 end
